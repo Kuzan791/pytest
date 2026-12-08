@@ -14,7 +14,7 @@ Thanks to all of the contributors to this release:
 * Anthony Sottile
 * Bruno Oliveira
 * Christian Maurer
-* Freya Bruhin
+* Florian Bruhin
 * Ran Benita
 
 

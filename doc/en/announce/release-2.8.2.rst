@@ -17,7 +17,7 @@ Thanks to all who contributed to this release, among them:
 
     Bruno Oliveira
     Demian Brecht
-    Freya Bruhin
+    Florian Bruhin
     Ionel Cristian Mărieș
     Raphael Pierzina
     Ronny Pfannschmidt

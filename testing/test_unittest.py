@@ -1,12 +1,11 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
+import gc
 import sys
+from typing import List
 
+import pytest
 from _pytest.config import ExitCode
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pytester import Pytester
-import pytest
 
 
 def test_simple_unittest(pytester: Pytester) -> None:
@@ -192,35 +191,26 @@ def test_teardown(pytester: Pytester) -> None:
 def test_teardown_issue1649(pytester: Pytester) -> None:
     """
     Are TestCase objects cleaned up? Often unittest TestCase objects set
-    attributes that are large and expensive during test run or setUp.
+    attributes that are large and expensive during setUp.
 
     The TestCase will not be cleaned up if the test fails, because it
     would then exist in the stackframe.
-
-    Regression test for #1649 (see also #12367).
     """
-    pytester.makepyfile(
+    testpath = pytester.makepyfile(
         """
         import unittest
-        import gc
-
         class TestCaseObjectsShouldBeCleanedUp(unittest.TestCase):
-            def test_expensive(self):
-                self.an_expensive_obj = object()
+            def setUp(self):
+                self.an_expensive_object = 1
+            def test_demo(self):
+                pass
 
-            def test_is_it_still_alive(self):
-                gc.collect()
-                for obj in gc.get_objects():
-                    if type(obj).__name__ == "TestCaseObjectsShouldBeCleanedUp":
-                        assert not hasattr(obj, "an_expensive_obj")
-                        break
-                else:
-                    assert False, "Could not find TestCaseObjectsShouldBeCleanedUp instance"
-        """
+    """
     )
-
-    result = pytester.runpytest()
-    assert result.ret == ExitCode.OK
+    pytester.inline_run("-s", testpath)
+    gc.collect()
+    for obj in gc.get_objects():
+        assert type(obj).__name__ != "TestCaseObjectsShouldBeCleanedUp"
 
 
 def test_unittest_skip_issue148(pytester: Pytester) -> None:
@@ -241,27 +231,6 @@ def test_unittest_skip_issue148(pytester: Pytester) -> None:
     """
     )
     reprec = pytester.inline_run(testpath)
-    reprec.assertoutcome(skipped=1)
-
-
-def test_unittest_skip_with_autouse_fixture(pytester: Pytester) -> None:
-    """Autouse fixtures inside a @unittest.skipIf class should not run (#13885)."""
-    pytester.makepyfile(
-        """
-        import unittest
-        import pytest
-
-        @unittest.skipIf(True, "skip reason")
-        class TestSkipped(unittest.TestCase):
-            @pytest.fixture(autouse=True)
-            def my_fixture(self):
-                raise RuntimeError("fixture should not run")
-
-            def test_one(self):
-                pass
-    """
-    )
-    reprec = pytester.inline_run()
     reprec.assertoutcome(skipped=1)
 
 
@@ -325,7 +294,7 @@ def test_setup_setUpClass(pytester: Pytester) -> None:
             @classmethod
             def tearDownClass(cls):
                 cls.x -= 1
-        def test_torn_down():
+        def test_teareddown():
             assert MyTestCase.x == 0
     """
     )
@@ -372,7 +341,7 @@ def test_setup_class(pytester: Pytester) -> None:
                 assert self.x == 1
             def teardown_class(cls):
                 cls.x -= 1
-        def test_torn_down():
+        def test_teareddown():
             assert MyTestCase.x == 0
     """
     )
@@ -383,21 +352,22 @@ def test_setup_class(pytester: Pytester) -> None:
 @pytest.mark.parametrize("type", ["Error", "Failure"])
 def test_testcase_adderrorandfailure_defers(pytester: Pytester, type: str) -> None:
     pytester.makepyfile(
-        f"""
+        """
         from unittest import TestCase
         import pytest
         class MyTestCase(TestCase):
             def run(self, result):
                 excinfo = pytest.raises(ZeroDivisionError, lambda: 0/0)
                 try:
-                    result.add{type}(self, excinfo._excinfo)
+                    result.add%s(self, excinfo._excinfo)
                 except KeyboardInterrupt:
                     raise
                 except:
-                    pytest.fail("add{type} should not raise")
+                    pytest.fail("add%s should not raise")
             def test_hello(self):
                 pass
     """
+        % (type, type)
     )
     result = pytester.runpytest()
     result.stdout.no_fnmatch_line("*should not raise*")
@@ -406,7 +376,7 @@ def test_testcase_adderrorandfailure_defers(pytester: Pytester, type: str) -> No
 @pytest.mark.parametrize("type", ["Error", "Failure"])
 def test_testcase_custom_exception_info(pytester: Pytester, type: str) -> None:
     pytester.makepyfile(
-        f"""
+        """
         from typing import Generic, TypeVar
         from unittest import TestCase
         import pytest, _pytest._code
@@ -429,13 +399,14 @@ def test_testcase_custom_exception_info(pytester: Pytester, type: str) -> None:
                 mp.setattr(_pytest._code, 'ExceptionInfo', FakeExceptionInfo)
                 try:
                     excinfo = excinfo._excinfo
-                    result.add{type}(self, excinfo)
+                    result.add%(type)s(self, excinfo)
                 finally:
                     mp.undo()
 
             def test_hello(self):
                 pass
     """
+        % locals()
     )
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(
@@ -862,16 +833,14 @@ def test_unittest_expected_failure_for_passing_test_is_fail(
 @pytest.mark.parametrize("stmt", ["return", "yield"])
 def test_unittest_setup_interaction(pytester: Pytester, stmt: str) -> None:
     pytester.makepyfile(
-        f"""
+        """
         import unittest
         import pytest
         class MyTestCase(unittest.TestCase):
             @pytest.fixture(scope="class", autouse=True)
-            @classmethod
-            def perclass(cls, request):
+            def perclass(self, request):
                 request.cls.hello = "world"
                 {stmt}
-
             @pytest.fixture(scope="function", autouse=True)
             def perfunction(self, request):
                 request.instance.funcname = request.function.__name__
@@ -886,7 +855,9 @@ def test_unittest_setup_interaction(pytester: Pytester, stmt: str) -> None:
 
             def test_classattr(self):
                 assert self.__class__.hello == "world"
-    """
+    """.format(
+            stmt=stmt
+        )
     )
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(["*3 passed*"])
@@ -909,7 +880,7 @@ def test_non_unittest_no_setupclass_support(pytester: Pytester) -> None:
             def tearDownClass(cls):
                 cls.x = 1
 
-        def test_not_torn_down():
+        def test_not_teareddown():
             assert TestFoo.x == 0
 
     """
@@ -981,7 +952,7 @@ def test_issue333_result_clearing(pytester: Pytester) -> None:
     pytester.makeconftest(
         """
         import pytest
-        @pytest.hookimpl(wrapper=True)
+        @pytest.hookimpl(hookwrapper=True)
         def pytest_runtest_call(item):
             yield
             assert 0
@@ -1091,7 +1062,7 @@ def test_usefixtures_marker_on_unittest(base, pytester: Pytester) -> None:
     )
 
     pytester.makepyfile(
-        f"""
+        """
         import pytest
         import {module}
 
@@ -1110,54 +1081,13 @@ def test_usefixtures_marker_on_unittest(base, pytester: Pytester) -> None:
                 assert self.fixture2
 
 
-    """
+    """.format(
+            module=module, base=base
+        )
     )
 
     result = pytester.runpytest("-s")
     result.assert_outcomes(passed=2)
-
-
-def test_skip_setup_class(pytester: Pytester) -> None:
-    """Skipping tests in a class by raising unittest.SkipTest in `setUpClass` (#13985)."""
-    pytester.makepyfile(
-        """
-        import unittest
-
-        class Test(unittest.TestCase):
-
-            @classmethod
-            def setUpClass(cls):
-                raise unittest.SkipTest('Skipping setupclass')
-
-            def test_foo(self):
-                assert False
-
-            def test_bar(self):
-                assert False
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(skipped=2)
-
-
-def test_unittest_skip_function(pytester: Pytester) -> None:
-    """
-    Ensure raising an explicit unittest.SkipTest skips standard pytest functions.
-
-    Support for this is debatable -- technically we only support unittest.SkipTest in TestCase subclasses,
-    but stating this support here in this test because users currently expect this to work,
-    so if we ever break it we at least know we are breaking this use case (#13985).
-    """
-    pytester.makepyfile(
-        """
-        import unittest
-
-        def test_foo():
-            raise unittest.SkipTest('Skipping test_foo')
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(skipped=1)
 
 
 def test_testcase_handles_init_exceptions(pytester: Pytester) -> None:
@@ -1281,7 +1211,7 @@ def test_pdb_teardown_called(pytester: Pytester, monkeypatch: MonkeyPatch) -> No
     We delay the normal tearDown() calls when --pdb is given, so this ensures we are calling
     tearDown() eventually to avoid memory leaks when using --pdb.
     """
-    teardowns: list[str] = []
+    teardowns: List[str] = []
     monkeypatch.setattr(
         pytest, "test_pdb_teardown_called_teardowns", teardowns, raising=False
     )
@@ -1311,69 +1241,33 @@ def test_pdb_teardown_called(pytester: Pytester, monkeypatch: MonkeyPatch) -> No
 
 
 @pytest.mark.parametrize("mark", ["@unittest.skip", "@pytest.mark.skip"])
-def test_pdb_teardown_skipped_for_functions(
+def test_pdb_teardown_skipped(
     pytester: Pytester, monkeypatch: MonkeyPatch, mark: str
 ) -> None:
-    """
-    With --pdb, setUp and tearDown should not be called for tests skipped
-    via a decorator (#7215).
-    """
-    tracked: list[str] = []
-    monkeypatch.setattr(pytest, "track_pdb_teardown_skipped", tracked, raising=False)
+    """With --pdb, setUp and tearDown should not be called for skipped tests."""
+    tracked: List[str] = []
+    monkeypatch.setattr(pytest, "test_pdb_teardown_skipped", tracked, raising=False)
 
     pytester.makepyfile(
-        f"""
+        """
         import unittest
         import pytest
 
         class MyTestCase(unittest.TestCase):
 
             def setUp(self):
-                pytest.track_pdb_teardown_skipped.append("setUp:" + self.id())
+                pytest.test_pdb_teardown_skipped.append("setUp:" + self.id())
 
             def tearDown(self):
-                pytest.track_pdb_teardown_skipped.append("tearDown:" + self.id())
+                pytest.test_pdb_teardown_skipped.append("tearDown:" + self.id())
 
             {mark}("skipped for reasons")
             def test_1(self):
                 pass
 
-    """
-    )
-    result = pytester.runpytest_inprocess("--pdb")
-    result.stdout.fnmatch_lines("* 1 skipped in *")
-    assert tracked == []
-
-
-@pytest.mark.parametrize("mark", ["@unittest.skip", "@pytest.mark.skip"])
-def test_pdb_teardown_skipped_for_classes(
-    pytester: Pytester, monkeypatch: MonkeyPatch, mark: str
-) -> None:
-    """
-    With --pdb, setUp and tearDown should not be called for tests skipped
-    via a decorator on the class (#10060).
-    """
-    tracked: list[str] = []
-    monkeypatch.setattr(pytest, "track_pdb_teardown_skipped", tracked, raising=False)
-
-    pytester.makepyfile(
-        f"""
-        import unittest
-        import pytest
-
-        {mark}("skipped for reasons")
-        class MyTestCase(unittest.TestCase):
-
-            def setUp(self):
-                pytest.track_pdb_teardown_skipped.append("setUp:" + self.id())
-
-            def tearDown(self):
-                pytest.track_pdb_teardown_skipped.append("tearDown:" + self.id())
-
-            def test_1(self):
-                pass
-
-    """
+    """.format(
+            mark=mark
+        )
     )
     result = pytester.runpytest_inprocess("--pdb")
     result.stdout.fnmatch_lines("* 1 skipped in *")
@@ -1388,12 +1282,10 @@ def test_async_support(pytester: Pytester) -> None:
     reprec.assertoutcome(failed=1, passed=2)
 
 
-@pytest.mark.skipif(
-    sys.version_info >= (3, 11), reason="asynctest is not compatible with Python 3.11+"
-)
 def test_asynctest_support(pytester: Pytester) -> None:
     """Check asynctest support (#7110)"""
     pytest.importorskip("asynctest")
+
     pytester.copy_example("unittest/test_unittest_asynctest.py")
     reprec = pytester.inline_run()
     reprec.assertoutcome(failed=1, passed=2)
@@ -1422,6 +1314,9 @@ def test_plain_unittest_does_not_support_async(pytester: Pytester) -> None:
     result.stdout.fnmatch_lines(expected_lines)
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 8), reason="Feature introduced in Python 3.8"
+)
 def test_do_class_cleanups_on_success(pytester: Pytester) -> None:
     testpath = pytester.makepyfile(
         """
@@ -1442,11 +1337,14 @@ def test_do_class_cleanups_on_success(pytester: Pytester) -> None:
     """
     )
     reprec = pytester.inline_run(testpath)
-    passed, _skipped, failed = reprec.countoutcomes()
+    passed, skipped, failed = reprec.countoutcomes()
     assert failed == 0
     assert passed == 3
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 8), reason="Feature introduced in Python 3.8"
+)
 def test_do_class_cleanups_on_setupclass_failure(pytester: Pytester) -> None:
     testpath = pytester.makepyfile(
         """
@@ -1466,11 +1364,14 @@ def test_do_class_cleanups_on_setupclass_failure(pytester: Pytester) -> None:
     """
     )
     reprec = pytester.inline_run(testpath)
-    passed, _skipped, failed = reprec.countoutcomes()
+    passed, skipped, failed = reprec.countoutcomes()
     assert failed == 1
     assert passed == 1
 
 
+@pytest.mark.skipif(
+    sys.version_info < (3, 8), reason="Feature introduced in Python 3.8"
+)
 def test_do_class_cleanups_on_teardownclass_failure(pytester: Pytester) -> None:
     testpath = pytester.makepyfile(
         """
@@ -1494,7 +1395,7 @@ def test_do_class_cleanups_on_teardownclass_failure(pytester: Pytester) -> None:
     """
     )
     reprec = pytester.inline_run(testpath)
-    passed, _skipped, _failed = reprec.countoutcomes()
+    passed, skipped, failed = reprec.countoutcomes()
     assert passed == 3
 
 
@@ -1517,7 +1418,7 @@ def test_do_cleanups_on_success(pytester: Pytester) -> None:
     """
     )
     reprec = pytester.inline_run(testpath)
-    passed, _skipped, failed = reprec.countoutcomes()
+    passed, skipped, failed = reprec.countoutcomes()
     assert failed == 0
     assert passed == 3
 
@@ -1542,7 +1443,7 @@ def test_do_cleanups_on_setup_failure(pytester: Pytester) -> None:
     """
     )
     reprec = pytester.inline_run(testpath)
-    passed, _skipped, failed = reprec.countoutcomes()
+    passed, skipped, failed = reprec.countoutcomes()
     assert failed == 2
     assert passed == 1
 
@@ -1568,98 +1469,9 @@ def test_do_cleanups_on_teardown_failure(pytester: Pytester) -> None:
     """
     )
     reprec = pytester.inline_run(testpath)
-    passed, _skipped, failed = reprec.countoutcomes()
+    passed, skipped, failed = reprec.countoutcomes()
     assert failed == 2
     assert passed == 1
-
-
-class TestClassCleanupErrors:
-    """
-    Make sure to show exceptions raised during class cleanup function (those registered
-    via addClassCleanup()).
-
-    See #11728.
-    """
-
-    def test_class_cleanups_failure_in_setup(self, pytester: Pytester) -> None:
-        testpath = pytester.makepyfile(
-            """
-            import unittest
-            class MyTestCase(unittest.TestCase):
-                @classmethod
-                def setUpClass(cls):
-                    def cleanup(n):
-                        raise Exception(f"fail {n}")
-                    cls.addClassCleanup(cleanup, 2)
-                    cls.addClassCleanup(cleanup, 1)
-                    raise Exception("fail 0")
-                def test(self):
-                    pass
-        """
-        )
-        result = pytester.runpytest("-s", testpath)
-        result.assert_outcomes(passed=0, errors=1)
-        result.stdout.fnmatch_lines(
-            [
-                "*Unittest class cleanup errors *2 sub-exceptions*",
-                "*Exception: fail 1",
-                "*Exception: fail 2",
-            ]
-        )
-        result.stdout.fnmatch_lines(
-            [
-                "* ERROR at setup of MyTestCase.test *",
-                "*Exception: fail 0",
-            ]
-        )
-
-    def test_class_cleanups_failure_in_teardown(self, pytester: Pytester) -> None:
-        testpath = pytester.makepyfile(
-            """
-            import unittest
-            class MyTestCase(unittest.TestCase):
-                @classmethod
-                def setUpClass(cls):
-                    def cleanup(n):
-                        raise Exception(f"fail {n}")
-                    cls.addClassCleanup(cleanup, 2)
-                    cls.addClassCleanup(cleanup, 1)
-                def test(self):
-                    pass
-        """
-        )
-        result = pytester.runpytest("-s", testpath)
-        result.assert_outcomes(passed=1, errors=1)
-        result.stdout.fnmatch_lines(
-            [
-                "*Unittest class cleanup errors *2 sub-exceptions*",
-                "*Exception: fail 1",
-                "*Exception: fail 2",
-            ]
-        )
-
-    def test_class_cleanup_1_failure_in_teardown(self, pytester: Pytester) -> None:
-        testpath = pytester.makepyfile(
-            """
-            import unittest
-            class MyTestCase(unittest.TestCase):
-                @classmethod
-                def setUpClass(cls):
-                    def cleanup(n):
-                        raise Exception(f"fail {n}")
-                    cls.addClassCleanup(cleanup, 1)
-                def test(self):
-                    pass
-        """
-        )
-        result = pytester.runpytest("-s", testpath)
-        result.assert_outcomes(passed=1, errors=1)
-        result.stdout.fnmatch_lines(
-            [
-                "*ERROR at teardown of MyTestCase.test*",
-                "*Exception: fail 1",
-            ]
-        )
 
 
 def test_traceback_pruning(pytester: Pytester) -> None:
@@ -1682,7 +1494,7 @@ def test_traceback_pruning(pytester: Pytester) -> None:
         """
     )
     reprec = pytester.inline_run()
-    passed, _skipped, failed = reprec.countoutcomes()
+    passed, skipped, failed = reprec.countoutcomes()
     assert passed == 1
     assert failed == 1
     assert reprec.ret == 1
@@ -1713,31 +1525,3 @@ def test_raising_unittest_skiptest_during_collection(
     assert skipped == 1
     assert failed == 0
     assert reprec.ret == ExitCode.NO_TESTS_COLLECTED
-
-
-def test_abstract_testcase_is_not_collected(pytester: Pytester) -> None:
-    """Regression test for #12275."""
-    pytester.makepyfile(
-        """
-        import abc
-        import unittest
-
-        class TestBase(unittest.TestCase, abc.ABC):
-            @abc.abstractmethod
-            def abstract1(self): pass
-
-            @abc.abstractmethod
-            def abstract2(self): pass
-
-            def test_it(self): pass
-
-        class TestPartial(TestBase):
-            def abstract1(self): pass
-
-        class TestConcrete(TestPartial):
-            def abstract2(self): pass
-        """
-    )
-    result = pytester.runpytest()
-    assert result.ret == ExitCode.OK
-    result.assert_outcomes(passed=1)

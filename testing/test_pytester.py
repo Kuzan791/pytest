@@ -1,22 +1,22 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import os
 import subprocess
 import sys
+import time
+from pathlib import Path
 from types import ModuleType
+from typing import List
 
+import _pytest.pytester as pytester_mod
+import pytest
 from _pytest.config import ExitCode
 from _pytest.config import PytestPluginManager
 from _pytest.monkeypatch import MonkeyPatch
-import _pytest.pytester as pytester_mod
+from _pytest.pytester import CwdSnapshot
 from _pytest.pytester import HookRecorder
 from _pytest.pytester import LineMatcher
 from _pytest.pytester import Pytester
 from _pytest.pytester import SysModulesSnapshot
 from _pytest.pytester import SysPathsSnapshot
-import _pytest.timing
-import pytest
 
 
 def test_make_hook_recorder(pytester: Pytester) -> None:
@@ -71,8 +71,7 @@ def test_make_hook_recorder(pytester: Pytester) -> None:
     recorder.unregister()  # type: ignore[attr-defined]
     recorder.clear()
     recorder.hook.pytest_runtest_logreport(report=rep3)  # type: ignore[attr-defined]
-    with pytest.raises(ValueError):
-        recorder.getfailures()
+    pytest.raises(ValueError, recorder.getfailures)
 
 
 def test_parseconfig(pytester: Pytester) -> None:
@@ -197,8 +196,7 @@ def test_hookrecorder_basic(holder) -> None:
     call = rec.popcall("pytest_xyz")
     assert call.arg == 123
     assert call._name == "pytest_xyz"
-    with pytest.raises(pytest.fail.Exception):
-        rec.popcall("abc")
+    pytest.raises(pytest.fail.Exception, rec.popcall, "abc")
     pm.hook.pytest_xyz_noarg()
     call = rec.popcall("pytest_xyz_noarg")
     assert call._name == "pytest_xyz_noarg"
@@ -224,13 +222,13 @@ class TestInlineRunModulesCleanup:
         result = pytester.inline_run(str(test_mod))
         assert result.ret == ExitCode.OK
         # rewrite module, now test should fail if module was re-imported
-        test_mod.write_text("def test_foo(): assert False", encoding="utf-8")
+        test_mod.write_text("def test_foo(): assert False")
         result2 = pytester.inline_run(str(test_mod))
         assert result2.ret == ExitCode.TESTS_FAILED
 
     def spy_factory(self):
         class SysModulesSnapshotSpy:
-            instances: list[SysModulesSnapshotSpy] = []
+            instances: List["SysModulesSnapshotSpy"] = []  # noqa: F821
 
             def __init__(self, preserve=None) -> None:
                 SysModulesSnapshotSpy.instances.append(self)
@@ -299,12 +297,19 @@ def test_assert_outcomes_after_pytest_error(pytester: Pytester) -> None:
     pytester.makepyfile("def test_foo(): assert True")
 
     result = pytester.runpytest("--unexpected-argument")
-    with pytest.raises(ValueError) as exc_info:
+    with pytest.raises(ValueError, match="Pytest terminal summary report not found"):
         result.assert_outcomes(passed=0)
 
-    message = str(exc_info.value)
-    assert "Plugins that modify pytest's terminal output" in message
-    assert "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1" in message
+
+def test_cwd_snapshot(pytester: Pytester) -> None:
+    foo = pytester.mkdir("foo")
+    bar = pytester.mkdir("bar")
+    os.chdir(foo)
+    snapshot = CwdSnapshot()
+    os.chdir(bar)
+    assert Path().absolute() == bar
+    snapshot.restore()
+    assert Path().absolute() == foo
 
 
 class TestSysModulesSnapshot:
@@ -406,7 +411,7 @@ class TestSysPathsSnapshot:
         original_data = list(getattr(sys, path_type))
         original_other = getattr(sys, other_path_type)
         original_other_data = list(original_other)
-        new: list[object] = []
+        new: List[object] = []
         snapshot = SysPathsSnapshot()
         monkeypatch.setattr(sys, path_type, new)
         snapshot.restore()
@@ -457,12 +462,13 @@ def test_pytester_run_with_timeout(pytester: Pytester) -> None:
 
     timeout = 120
 
-    instant = _pytest.timing.Instant()
+    start = time.time()
     result = pytester.runpytest_subprocess(testfile, timeout=timeout)
-    duration = instant.elapsed()
+    end = time.time()
+    duration = end - start
 
     assert result.ret == ExitCode.OK
-    assert duration.seconds < timeout
+    assert duration < timeout
 
 
 def test_pytester_run_timeout_expires(pytester: Pytester) -> None:
@@ -704,38 +710,6 @@ def test_popen_default_stdin_stderr_and_stdin_None(pytester: Pytester) -> None:
     assert result.ret == 0
 
 
-def test_run_utf8_output(pytester: Pytester) -> None:
-    """UTF-8 output from a command is decoded as UTF-8"""
-    p1 = pytester.makepyfile(
-        r"""
-        import sys
-
-        sys.stdout.buffer.write(b"h\xc3\xb6llo\n")
-        sys.stderr.buffer.write(b"w\xc3\xb6rld\n")
-        """
-    )
-    result = pytester.runpython(p1)
-    assert result.ret == 0
-    assert result.stdout.lines == ["höllo"]
-    assert result.stderr.lines == ["wörld"]
-
-
-def test_run_undecodable_output(pytester: Pytester) -> None:
-    """Output which is not valid UTF-8 is escaped instead of raising (#7623)"""
-    p1 = pytester.makepyfile(
-        r"""
-        import sys
-
-        sys.stdout.buffer.write(b"before \xf6 after\n")
-        sys.stderr.buffer.write(b"\xf6\n")
-        """
-    )
-    result = pytester.runpython(p1)
-    assert result.ret == 0
-    assert result.stdout.lines == [r"before \xf6 after"]
-    assert result.stderr.lines == [r"\xf6"]
-
-
 def test_spawn_uses_tmphome(pytester: Pytester) -> None:
     tmphome = str(pytester.path)
     assert os.environ.get("HOME") == tmphome
@@ -743,13 +717,15 @@ def test_spawn_uses_tmphome(pytester: Pytester) -> None:
     pytester._monkeypatch.setenv("CUSTOMENV", "42")
 
     p1 = pytester.makepyfile(
-        f"""
+        """
         import os
 
         def test():
             assert os.environ["HOME"] == {tmphome!r}
             assert os.environ["CUSTOMENV"] == "42"
-        """
+        """.format(
+            tmphome=tmphome
+        )
     )
     child = pytester.spawn_pytest(str(p1))
     out = child.read()
@@ -763,7 +739,7 @@ def test_run_result_repr() -> None:
     # known exit code
     r = pytester_mod.RunResult(1, outlines, errlines, duration=0.5)
     assert repr(r) == (
-        f"<RunResult ret={pytest.ExitCode.TESTS_FAILED!s} len(stdout.lines)=3"
+        f"<RunResult ret={str(pytest.ExitCode.TESTS_FAILED)} len(stdout.lines)=3"
         " len(stderr.lines)=4 duration=0.50s>"
     )
 
@@ -837,7 +813,7 @@ def test_pytester_makefile_dot_prefixes_extension_with_warning(
 ) -> None:
     with pytest.raises(
         ValueError,
-        match=r"pytester\.makefile expects a file extension, try \.foo\.bar instead of foo\.bar",
+        match="pytester.makefile expects a file extension, try .foo.bar instead of foo.bar",
     ):
         pytester.makefile("foo.bar", "")
 
@@ -872,70 +848,3 @@ def test_pytester_outcomes_deselected(pytester: Pytester) -> None:
     result.assert_outcomes(passed=1, deselected=1)
     # If deselected is not passed, it is not checked at all.
     result.assert_outcomes(passed=1)
-
-
-def test_pytester_subprocess_with_string_plugins(pytester: Pytester) -> None:
-    """Test that pytester.runpytest_subprocess is OK with named (string)
-    `.plugins`."""
-    pytester.plugins = ["pytester"]
-
-    result = pytester.runpytest_subprocess()
-    assert result.ret == ExitCode.NO_TESTS_COLLECTED
-
-
-def test_pytester_subprocess_with_non_string_plugins(pytester: Pytester) -> None:
-    """Test that pytester.runpytest_subprocess fails with a proper error given
-    non-string `.plugins`."""
-
-    class MyPlugin:
-        pass
-
-    pytester.plugins = [MyPlugin()]
-
-    with pytest.raises(ValueError, match="plugins as objects is not supported"):
-        pytester.runpytest_subprocess()
-
-
-@pytest.mark.parametrize("method", ["inprocess", "subprocess"])
-def test_runpytest_keeps_inner_tmp_path_of_earlier_tests(
-    pytester: Pytester, method: str
-) -> None:
-    """A later pytester test must not delete an earlier one's inner tmp_path (#12731).
-
-    With a --basetemp shared by all pytester tests, each inner session wiped it
-    at startup, so files a failing inner test left in tmp_path were lost as soon
-    as the next pytester test called runpytest().
-    """
-    pytester.makepyfile(
-        """
-        import pathlib
-
-        FAILING = '''
-        import pathlib
-
-        def test_inner(tmp_path):
-            artifact = tmp_path / "artifact.txt"
-            artifact.write_text("keep me", encoding="utf-8")
-            pathlib.Path("artifact_path.txt").write_text(
-                str(artifact), encoding="utf-8"
-            )
-            assert False
-        '''
-
-        ARTIFACTS = []
-
-        def test_1_failing_inner_test_leaves_artifact(pytester):
-            pytester.makepyfile(test_inner=FAILING)
-            pytester.runpytest().assert_outcomes(failed=1)
-            ARTIFACTS.append((pytester.path / "artifact_path.txt").read_text(encoding="utf-8"))
-
-        def test_2_another_pytester_test_runs(pytester):
-            pytester.makepyfile(test_inner="def test_inner(tmp_path): pass")
-            pytester.runpytest().assert_outcomes(passed=1)
-
-        def test_3_artifact_still_exists():
-            assert pathlib.Path(ARTIFACTS[0]).read_text(encoding="utf-8") == "keep me"
-        """
-    )
-    result = pytester.runpytest("-p", "pytester", f"--runpytest={method}")
-    result.assert_outcomes(passed=3)

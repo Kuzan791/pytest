@@ -1,11 +1,11 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import sys
 from textwrap import dedent
+from typing import Generator
+from typing import List
+from typing import Optional
 
-from _pytest.pytester import Pytester
 import pytest
+from _pytest.pytester import Pytester
 
 
 @pytest.fixture()
@@ -61,27 +61,6 @@ def test_two_dirs(pytester: Pytester, file_structure) -> None:
     result.assert_outcomes(passed=2)
 
 
-def test_local_plugin(pytester: Pytester, file_structure) -> None:
-    """`pythonpath` kicks early enough to load plugins via -p (#11118)."""
-    localplugin_py = pytester.path / "sub" / "localplugin.py"
-    content = dedent(
-        """
-        def pytest_load_initial_conftests():
-            print("local plugin load")
-
-        def pytest_unconfigure():
-            print("local plugin unconfig")
-        """
-    )
-    localplugin_py.write_text(content, encoding="utf-8")
-
-    pytester.makeini("[pytest]\npythonpath=sub\n")
-    result = pytester.runpytest("-plocalplugin", "-s", "test_foo.py")
-    result.stdout.fnmatch_lines(["local plugin load", "local plugin unconfig"])
-    assert result.ret == 0
-    result.assert_outcomes(passed=1)
-
-
 def test_module_not_found(pytester: Pytester, file_structure) -> None:
     """Without the pythonpath setting, the module should not be found."""
     pytester.makefile(".ini", pytest="[pytest]\n")
@@ -92,8 +71,8 @@ def test_module_not_found(pytester: Pytester, file_structure) -> None:
     result.stdout.fnmatch_lines([expected_error])
 
 
-def test_no_config_file(pytester: Pytester, file_structure) -> None:
-    """If no configuration file, test should error."""
+def test_no_ini(pytester: Pytester, file_structure) -> None:
+    """If no ini file, test should error."""
     result = pytester.runpytest("test_foo.py")
     assert result.ret == pytest.ExitCode.INTERRUPTED
     result.assert_outcomes(errors=1)
@@ -103,25 +82,26 @@ def test_no_config_file(pytester: Pytester, file_structure) -> None:
 
 def test_clean_up(pytester: Pytester) -> None:
     """Test that the plugin cleans up after itself."""
-    # This is tough to test behaviorally because the cleanup really runs last.
+    # This is tough to test behaviorly because the cleanup really runs last.
     # So the test make several implementation assumptions:
     # - Cleanup is done in pytest_unconfigure().
-    # - Not a hook wrapper.
-    # So we can add a hook wrapper ourselves to test what it does.
+    # - Not a hookwrapper.
+    # So we can add a hookwrapper ourselves to test what it does.
     pytester.makefile(".ini", pytest="[pytest]\npythonpath=I_SHALL_BE_REMOVED\n")
     pytester.makepyfile(test_foo="""def test_foo(): pass""")
 
-    before: list[str] | None = None
-    after: list[str] | None = None
+    before: Optional[List[str]] = None
+    after: Optional[List[str]] = None
 
     class Plugin:
-        @pytest.hookimpl(tryfirst=True)
-        def pytest_unconfigure(self) -> None:
-            nonlocal before
+        @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+        def pytest_unconfigure(self) -> Generator[None, None, None]:
+            nonlocal before, after
             before = sys.path.copy()
+            yield
+            after = sys.path.copy()
 
     result = pytester.runpytest_inprocess(plugins=[Plugin()])
-    after = sys.path.copy()
     assert result.ret == 0
 
     assert before is not None

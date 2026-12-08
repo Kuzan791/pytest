@@ -1,40 +1,34 @@
-from __future__ import annotations
-
-from datetime import datetime
-from datetime import timezone
 import os
-from pathlib import Path
 import platform
-from typing import Any
+from datetime import datetime
+from pathlib import Path
 from typing import cast
+from typing import List
+from typing import Optional
+from typing import Tuple
 from typing import TYPE_CHECKING
+from typing import Union
 from xml.dom import minidom
 
 import xmlschema
 
+import pytest
 from _pytest.config import Config
-from _pytest.junitxml import _JunitDurationReport
-from _pytest.junitxml import _JunitFamily
-from _pytest.junitxml import _JunitLogging
 from _pytest.junitxml import bin_xml_escape
 from _pytest.junitxml import LogXML
-from _pytest.junitxml import shorten_message
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pytester import Pytester
 from _pytest.pytester import RunResult
 from _pytest.reports import BaseReport
-from _pytest.reports import CollectReport
 from _pytest.reports import TestReport
 from _pytest.stash import Stash
-import _pytest.timing
-import pytest
 
 
 @pytest.fixture(scope="session")
 def schema() -> xmlschema.XMLSchema:
     """Return an xmlschema.XMLSchema object for the junit-10.xsd file."""
     fn = Path(__file__).parent / "example_scripts/junit-10.xsd"
-    with fn.open(encoding="utf-8") as f:
+    with fn.open() as f:
         return xmlschema.XMLSchema(f)
 
 
@@ -44,26 +38,17 @@ class RunAndParse:
         self.schema = schema
 
     def __call__(
-        self,
-        *args: str | os.PathLike[str],
-        family: _JunitFamily | None = "xunit1",
-        suite_name: str = "pytest",
-    ) -> tuple[RunResult, DomDocument]:
+        self, *args: Union[str, "os.PathLike[str]"], family: Optional[str] = "xunit1"
+    ) -> Tuple[RunResult, "DomNode"]:
         if family:
-            args = ("-o", "junit_family=" + family, *args)
+            args = ("-o", "junit_family=" + family) + args
         xml_path = self.pytester.path.joinpath("junit.xml")
-        result = self.pytester.runpytest(f"--junitxml={xml_path}", *args)
+        result = self.pytester.runpytest("--junitxml=%s" % xml_path, *args)
         if family == "xunit2":
-            with xml_path.open(encoding="utf-8") as f:
+            with xml_path.open() as f:
                 self.schema.validate(f)
         xmldoc = minidom.parse(str(xml_path))
-        # Ensure the tests attribute of the ``<testsuite>`` element
-        # always matches the number of ``<testcase>`` elements (#3580).
-        doc = DomDocument(xmldoc)
-        testcase_nodes = doc.find_by_tag("testcase")
-        test_suite_node = doc.get_first_by_tag("testsuite")
-        test_suite_node.assert_attr(name=suite_name, tests=len(testcase_nodes))
-        return result, doc
+        return result, DomNode(xmldoc)
 
 
 @pytest.fixture
@@ -77,133 +62,78 @@ def run_and_parse(pytester: Pytester, schema: xmlschema.XMLSchema) -> RunAndPars
     return RunAndParse(pytester, schema)
 
 
-def assert_attr(node: minidom.Element, **kwargs: object) -> None:
+def assert_attr(node, **kwargs):
     __tracebackhide__ = True
 
-    def nodeval(node: minidom.Element, name: str) -> str | None:
+    def nodeval(node, name):
         anode = node.getAttributeNode(name)
-        return anode.value if anode is not None else None
+        if anode is not None:
+            return anode.value
 
     expected = {name: str(value) for name, value in kwargs.items()}
     on_node = {name: nodeval(node, name) for name in expected}
     assert on_node == expected
 
 
-class DomDocument:
-    _node: minidom.Document | minidom.Element
+class DomNode:
+    def __init__(self, dom):
+        self.__node = dom
 
-    def __init__(self, dom: minidom.Document) -> None:
-        self._node = dom
+    def __repr__(self):
+        return self.__node.toxml()
 
-    def find_first_by_tag(self, tag: str) -> DomNode | None:
+    def find_first_by_tag(self, tag):
         return self.find_nth_by_tag(tag, 0)
 
-    def get_first_by_tag(self, tag: str) -> DomNode:
-        maybe = self.find_first_by_tag(tag)
-        if maybe is None:
-            raise LookupError(tag)
-        else:
-            return maybe
-
-    def find_nth_by_tag(self, tag: str, n: int) -> DomNode | None:
-        items = self._node.getElementsByTagName(tag)
-        try:
-            nth = items[n]
-        except IndexError:
-            return None
-        else:
-            return DomNode(nth)
-
-    def find_by_tag(self, tag: str) -> list[DomNode]:
-        return [DomNode(x) for x in self._node.getElementsByTagName(tag)]
+    def _by_tag(self, tag):
+        return self.__node.getElementsByTagName(tag)
 
     @property
-    def children(self) -> list[DomNode]:
-        return [
-            DomNode(x) for x in self._node.childNodes if isinstance(x, minidom.Element)
-        ]
+    def children(self):
+        return [type(self)(x) for x in self.__node.childNodes]
 
     @property
-    def get_unique_child(self) -> DomNode:
+    def get_unique_child(self):
         children = self.children
         assert len(children) == 1
         return children[0]
 
-    def toxml(self) -> str:
-        return self._node.toxml()
+    def find_nth_by_tag(self, tag, n):
+        items = self._by_tag(tag)
+        try:
+            nth = items[n]
+        except IndexError:
+            pass
+        else:
+            return type(self)(nth)
 
+    def find_by_tag(self, tag):
+        t = type(self)
+        return [t(x) for x in self.__node.getElementsByTagName(tag)]
 
-class DomNode(DomDocument):
-    _node: minidom.Element
-
-    def __init__(self, dom: minidom.Element) -> None:
-        self._node = dom
-
-    def __repr__(self) -> str:
-        return self.toxml()
-
-    def __getitem__(self, key: str) -> str:
-        node = self._node.getAttributeNode(key)
+    def __getitem__(self, key):
+        node = self.__node.getAttributeNode(key)
         if node is not None:
             return node.value
-        else:
-            raise KeyError(key)
 
-    def assert_attr(self, **kwargs: object) -> None:
+    def assert_attr(self, **kwargs):
         __tracebackhide__ = True
-        return assert_attr(self._node, **kwargs)
+        return assert_attr(self.__node, **kwargs)
+
+    def toxml(self):
+        return self.__node.toxml()
 
     @property
-    def text(self) -> str:
-        text = self._node.childNodes[0]
-        assert isinstance(text, minidom.Text)
-        return text.wholeText
+    def text(self):
+        return self.__node.childNodes[0].wholeText
 
     @property
-    def tag(self) -> str:
-        return self._node.tagName
+    def tag(self):
+        return self.__node.tagName
 
-
-class TestJunitHelpers:
-    """minimal test to increase coverage for methods that are used in debugging"""
-
-    @pytest.fixture
-    def document(self) -> DomDocument:
-        doc = minidom.parseString("""
-        <root>
-          <item name="a"></item>
-          <item name="b"></item>
-        </root>
-""")
-        return DomDocument(doc)
-
-    def test_uc_root(self, document: DomDocument) -> None:
-        assert document.get_unique_child.tag == "root"
-
-    def test_node_assert_attr(self, document: DomDocument) -> None:
-        item = document.get_first_by_tag("item")
-
-        item.assert_attr(name="a")
-
-        with pytest.raises(AssertionError):
-            item.assert_attr(missing="foo")
-
-    def test_node_getitem(self, document: DomDocument) -> None:
-        item = document.get_first_by_tag("item")
-        assert item["name"] == "a"
-
-        with pytest.raises(KeyError, match="missing"):
-            item["missing"]
-
-    def test_node_get_first_lookup(self, document: DomDocument) -> None:
-        with pytest.raises(LookupError, match="missing"):
-            document.get_first_by_tag("missing")
-
-    def test_node_repr(self, document: DomDocument) -> None:
-        item = document.get_first_by_tag("item")
-
-        assert repr(item) == item.toxml()
-        assert item.toxml() == '<item name="a"/>'
+    @property
+    def next_sibling(self):
+        return type(self)(self.__node.nextSibling)
 
 
 parametrize_families = pytest.mark.parametrize("xunit_family", ["xunit1", "xunit2"])
@@ -212,7 +142,7 @@ parametrize_families = pytest.mark.parametrize("xunit_family", ["xunit1", "xunit
 class TestPython:
     @parametrize_families
     def test_summing_simple(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -233,12 +163,12 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(name="pytest", errors=0, failures=1, skipped=2, tests=5)
 
     @parametrize_families
     def test_summing_simple_with_errors(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -262,12 +192,12 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(name="pytest", errors=1, failures=2, skipped=1, tests=5)
 
     @parametrize_families
     def test_hostname_in_xml(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -275,13 +205,13 @@ class TestPython:
                 pass
         """
         )
-        _result, dom = run_and_parse(family=xunit_family)
-        node = dom.get_first_by_tag("testsuite")
+        result, dom = run_and_parse(family=xunit_family)
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(hostname=platform.node())
 
     @parametrize_families
     def test_timestamp_in_xml(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -289,17 +219,14 @@ class TestPython:
                 pass
         """
         )
-        start_time = datetime.now(timezone.utc)
-        _result, dom = run_and_parse(family=xunit_family)
-        node = dom.get_first_by_tag("testsuite")
-        timestamp = datetime.fromisoformat(node["timestamp"])
-        assert start_time <= timestamp < datetime.now(timezone.utc)
+        start_time = datetime.now()
+        result, dom = run_and_parse(family=xunit_family)
+        node = dom.find_first_by_tag("testsuite")
+        timestamp = datetime.strptime(node["timestamp"], "%Y-%m-%dT%H:%M:%S.%f")
+        assert start_time <= timestamp < datetime.now()
 
     def test_timing_function(
-        self,
-        pytester: Pytester,
-        run_and_parse: RunAndParse,
-        mock_timing: _pytest.timing.MockTiming,
+        self, pytester: Pytester, run_and_parse: RunAndParse, mock_timing
     ) -> None:
         pytester.makepyfile(
             """
@@ -312,11 +239,10 @@ class TestPython:
                 timing.sleep(4)
         """
         )
-        _result, dom = run_and_parse()
-        node = dom.get_first_by_tag("testsuite")
-        tnode = node.get_first_by_tag("testcase")
+        result, dom = run_and_parse()
+        node = dom.find_first_by_tag("testsuite")
+        tnode = node.find_first_by_tag("testcase")
         val = tnode["time"]
-        assert val is not None
         assert float(val) == 7.0
 
     @pytest.mark.parametrize("duration_report", ["call", "total"])
@@ -324,13 +250,14 @@ class TestPython:
         self,
         pytester: Pytester,
         monkeypatch: MonkeyPatch,
-        duration_report: _JunitDurationReport,
+        duration_report: str,
         run_and_parse: RunAndParse,
     ) -> None:
+
         # mock LogXML.node_reporter so it always sets a known duration to each test report object
         original_node_reporter = LogXML.node_reporter
 
-        def node_reporter_wrapper(s: Any, report: TestReport) -> Any:
+        def node_reporter_wrapper(s, report):
             report.duration = 1.0
             reporter = original_node_reporter(s, report)
             return reporter
@@ -343,9 +270,9 @@ class TestPython:
                 pass
         """
         )
-        _result, dom = run_and_parse("-o", f"junit_duration_report={duration_report}")
-        node = dom.get_first_by_tag("testsuite")
-        tnode = node.get_first_by_tag("testcase")
+        result, dom = run_and_parse("-o", f"junit_duration_report={duration_report}")
+        node = dom.find_first_by_tag("testsuite")
+        tnode = node.find_first_by_tag("testcase")
         val = float(tnode["time"])
         if duration_report == "total":
             assert val == 3.0
@@ -355,7 +282,7 @@ class TestPython:
 
     @parametrize_families
     def test_setup_error(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -370,17 +297,17 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(errors=1, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="test_setup_error", name="test_function")
-        fnode = tnode.get_first_by_tag("error")
+        fnode = tnode.find_first_by_tag("error")
         fnode.assert_attr(message='failed on setup with "ValueError: Error reason"')
         assert "ValueError" in fnode.toxml()
 
     @parametrize_families
     def test_teardown_error(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -396,17 +323,16 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
-        node.assert_attr(errors=1, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        node = dom.find_first_by_tag("testsuite")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="test_teardown_error", name="test_function")
-        fnode = tnode.get_first_by_tag("error")
+        fnode = tnode.find_first_by_tag("error")
         fnode.assert_attr(message='failed on teardown with "ValueError: Error reason"')
         assert "ValueError" in fnode.toxml()
 
     @parametrize_families
     def test_call_failure_teardown_error(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -422,22 +348,22 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
-        node.assert_attr(errors=1, failures=1, tests=2)
+        node = dom.find_first_by_tag("testsuite")
+        node.assert_attr(errors=1, failures=1, tests=1)
         first, second = dom.find_by_tag("testcase")
         assert first
         assert second
         assert first != second
-        fnode = first.get_first_by_tag("failure")
+        fnode = first.find_first_by_tag("failure")
         fnode.assert_attr(message="Exception: Call Exception")
-        snode = second.get_first_by_tag("error")
+        snode = second.find_first_by_tag("error")
         snode.assert_attr(
             message='failed on teardown with "Exception: Teardown Exception"'
         )
 
     @parametrize_families
     def test_skip_contains_name_reason(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -448,39 +374,39 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret == 0
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(skipped=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="test_skip_contains_name_reason", name="test_skip")
-        snode = tnode.get_first_by_tag("skipped")
+        snode = tnode.find_first_by_tag("skipped")
         snode.assert_attr(type="pytest.skip", message="hello23")
 
     @parametrize_families
     def test_mark_skip_contains_name_reason(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
             import pytest
-            @pytest.mark.skip(reason="hello world")
+            @pytest.mark.skip(reason="hello24")
             def test_skip():
                 assert True
         """
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret == 0
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(skipped=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(
             classname="test_mark_skip_contains_name_reason", name="test_skip"
         )
-        snode = tnode.get_first_by_tag("skipped")
-        snode.assert_attr(type="pytest.skip", message="hello world")
+        snode = tnode.find_first_by_tag("skipped")
+        snode.assert_attr(type="pytest.skip", message="hello24")
 
     @parametrize_families
     def test_mark_skipif_contains_name_reason(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -493,18 +419,18 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret == 0
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(skipped=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(
             classname="test_mark_skipif_contains_name_reason", name="test_skip"
         )
-        snode = tnode.get_first_by_tag("skipped")
+        snode = tnode.find_first_by_tag("skipped")
         snode.assert_attr(type="pytest.skip", message="hello25")
 
     @parametrize_families
     def test_mark_skip_doesnt_capture_output(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -516,12 +442,12 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret == 0
-        node_xml = dom.get_first_by_tag("testsuite").toxml()
+        node_xml = dom.find_first_by_tag("testsuite").toxml()
         assert "bar!" not in node_xml
 
     @parametrize_families
     def test_classname_instance(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -532,50 +458,39 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(failures=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(
             classname="test_classname_instance.TestClass", name="test_method"
         )
 
     @parametrize_families
     def test_classname_nested_dir(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         p = pytester.mkdir("sub").joinpath("test_hello.py")
-        p.write_text("def test_func(): 0/0", encoding="utf-8")
+        p.write_text("def test_func(): 0/0")
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(failures=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="sub.test_hello", name="test_func")
-
-    def test_file_uses_forward_slashes(
-        self, pytester: Pytester, run_and_parse: RunAndParse
-    ) -> None:
-        """The file attribute uses "/" as separator on all platforms (#15453)."""
-        p = pytester.mkdir("sub").joinpath("test_hello.py")
-        p.write_text("def test_func(): pass", encoding="utf-8")
-        result, dom = run_and_parse(family="xunit1")
-        assert result.ret == 0
-        tnode = dom.get_first_by_tag("testcase")
-        tnode.assert_attr(file="sub/test_hello.py")
 
     @parametrize_families
     def test_internal_error(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makeconftest("def pytest_runtest_protocol(): 0 / 0")
         pytester.makepyfile("def test_function(): pass")
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(errors=1, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="pytest", name="internal")
-        fnode = tnode.get_first_by_tag("error")
+        fnode = tnode.find_first_by_tag("error")
         fnode.assert_attr(message="internal error")
         assert "Division" in fnode.toxml()
 
@@ -586,9 +501,9 @@ class TestPython:
     def test_failure_function(
         self,
         pytester: Pytester,
-        junit_logging: _JunitLogging,
+        junit_logging,
         run_and_parse: RunAndParse,
-        xunit_family: _JunitFamily,
+        xunit_family,
     ) -> None:
         pytester.makepyfile(
             """
@@ -605,54 +520,54 @@ class TestPython:
         )
 
         result, dom = run_and_parse(
-            "-o", f"junit_logging={junit_logging}", family=xunit_family
+            "-o", "junit_logging=%s" % junit_logging, family=xunit_family
         )
         assert result.ret, "Expected ret > 0"
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(failures=1, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="test_failure_function", name="test_fail")
-        fnode = tnode.get_first_by_tag("failure")
+        fnode = tnode.find_first_by_tag("failure")
         fnode.assert_attr(message="ValueError: 42")
         assert "ValueError" in fnode.toxml(), "ValueError not included"
 
         if junit_logging in ["log", "all"]:
-            logdata = tnode.get_first_by_tag("system-out")
+            logdata = tnode.find_first_by_tag("system-out")
             log_xml = logdata.toxml()
             assert logdata.tag == "system-out", "Expected tag: system-out"
             assert "info msg" not in log_xml, "Unexpected INFO message"
             assert "warning msg" in log_xml, "Missing WARN message"
         if junit_logging in ["system-out", "out-err", "all"]:
-            systemout = tnode.get_first_by_tag("system-out")
+            systemout = tnode.find_first_by_tag("system-out")
             systemout_xml = systemout.toxml()
             assert systemout.tag == "system-out", "Expected tag: system-out"
             assert "info msg" not in systemout_xml, "INFO message found in system-out"
-            assert "hello-stdout" in systemout_xml, (
-                "Missing 'hello-stdout' in system-out"
-            )
+            assert (
+                "hello-stdout" in systemout_xml
+            ), "Missing 'hello-stdout' in system-out"
         if junit_logging in ["system-err", "out-err", "all"]:
-            systemerr = tnode.get_first_by_tag("system-err")
+            systemerr = tnode.find_first_by_tag("system-err")
             systemerr_xml = systemerr.toxml()
             assert systemerr.tag == "system-err", "Expected tag: system-err"
             assert "info msg" not in systemerr_xml, "INFO message found in system-err"
-            assert "hello-stderr" in systemerr_xml, (
-                "Missing 'hello-stderr' in system-err"
-            )
-            assert "warning msg" not in systemerr_xml, (
-                "WARN message found in system-err"
-            )
+            assert (
+                "hello-stderr" in systemerr_xml
+            ), "Missing 'hello-stderr' in system-err"
+            assert (
+                "warning msg" not in systemerr_xml
+            ), "WARN message found in system-err"
         if junit_logging == "no":
             assert not tnode.find_by_tag("log"), "Found unexpected content: log"
-            assert not tnode.find_by_tag("system-out"), (
-                "Found unexpected content: system-out"
-            )
-            assert not tnode.find_by_tag("system-err"), (
-                "Found unexpected content: system-err"
-            )
+            assert not tnode.find_by_tag(
+                "system-out"
+            ), "Found unexpected content: system-out"
+            assert not tnode.find_by_tag(
+                "system-err"
+            ), "Found unexpected content: system-err"
 
     @parametrize_families
     def test_failure_verbose_message(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -661,58 +576,15 @@ class TestPython:
                 assert 0, "An error"
         """
         )
-        _result, dom = run_and_parse(family=xunit_family)
-        node = dom.get_first_by_tag("testsuite")
-        tnode = node.get_first_by_tag("testcase")
-        fnode = tnode.get_first_by_tag("failure")
+        result, dom = run_and_parse(family=xunit_family)
+        node = dom.find_first_by_tag("testsuite")
+        tnode = node.find_first_by_tag("testcase")
+        fnode = tnode.find_first_by_tag("failure")
         fnode.assert_attr(message="AssertionError: An error\nassert 0")
-
-    def test_failure_message_is_shortened(
-        self, pytester: Pytester, run_and_parse: RunAndParse
-    ) -> None:
-        """Long failure messages are shortened in the attribute, but kept in
-        full in the element text (#12223)."""
-        pytester.makepyfile(
-            """
-            def test_fail():
-                assert list(range(200)) == list(range(199)) + [999]
-        """
-        )
-        _result, dom = run_and_parse("-vv")
-        fnode = dom.get_first_by_tag("failure")
-        message = fnode["message"]
-        assert message.startswith("assert [0, 1, 2, ")
-        assert message.endswith("; full report in element text]")
-        assert len(message) < 1000
-        assert "Full diff:" in fnode.text
-        assert "999" in fnode.text
-
-    def test_error_message_is_shortened(
-        self, pytester: Pytester, run_and_parse: RunAndParse
-    ) -> None:
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture
-            def arg():
-                raise ValueError("a" * 2000)
-
-            def test_function(arg):
-                pass
-        """
-        )
-        _result, dom = run_and_parse()
-        fnode = dom.get_first_by_tag("error")
-        assert fnode["message"].startswith('failed on setup with "ValueError: aaa')
-        assert fnode["message"].endswith(
-            "...\n[truncated; full report in element text]"
-        )
-        assert "a" * 2000 in fnode.text
 
     @parametrize_families
     def test_failure_escape(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -727,20 +599,22 @@ class TestPython:
             "-o", "junit_logging=system-out", family=xunit_family
         )
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(failures=3, tests=3)
-        tnodes = node.find_by_tag("testcase")
-        for tnode, char in zip(tnodes, "<&'", strict=True):
+
+        for index, char in enumerate("<&'"):
+
+            tnode = node.find_nth_by_tag("testcase", index)
             tnode.assert_attr(
-                classname="test_failure_escape", name=f"test_func[{char}]"
+                classname="test_failure_escape", name="test_func[%s]" % char
             )
-            sysout = tnode.get_first_by_tag("system-out")
+            sysout = tnode.find_first_by_tag("system-out")
             text = sysout.text
-            assert f"{char}\n" in text
+            assert "%s\n" % char in text
 
     @parametrize_families
     def test_junit_prefixing(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -753,18 +627,18 @@ class TestPython:
         )
         result, dom = run_and_parse("--junitprefix=xyz", family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(failures=1, tests=2)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="xyz.test_junit_prefixing", name="test_func")
-        tnode = node.find_by_tag("testcase")[1]
+        tnode = node.find_nth_by_tag("testcase", 1)
         tnode.assert_attr(
             classname="xyz.test_junit_prefixing.TestHello", name="test_hello"
         )
 
     @parametrize_families
     def test_xfailure_function(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -775,16 +649,16 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert not result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(skipped=1, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="test_xfailure_function", name="test_xfail")
-        fnode = tnode.get_first_by_tag("skipped")
+        fnode = tnode.find_first_by_tag("skipped")
         fnode.assert_attr(type="pytest.xfail", message="42")
 
     @parametrize_families
     def test_xfailure_marker(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -796,21 +670,18 @@ class TestPython:
         )
         result, dom = run_and_parse(family=xunit_family)
         assert not result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(skipped=1, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="test_xfailure_marker", name="test_xfail")
-        fnode = tnode.get_first_by_tag("skipped")
+        fnode = tnode.find_first_by_tag("skipped")
         fnode.assert_attr(type="pytest.xfail", message="42")
 
     @pytest.mark.parametrize(
         "junit_logging", ["no", "log", "system-out", "system-err", "out-err", "all"]
     )
     def test_xfail_captures_output_once(
-        self,
-        pytester: Pytester,
-        junit_logging: _JunitLogging,
-        run_and_parse: RunAndParse,
+        self, pytester: Pytester, junit_logging: str, run_and_parse: RunAndParse
     ) -> None:
         pytester.makepyfile(
             """
@@ -824,22 +695,22 @@ class TestPython:
                 assert 0
         """
         )
-        _result, dom = run_and_parse("-o", f"junit_logging={junit_logging}")
-        node = dom.get_first_by_tag("testsuite")
-        tnode = node.get_first_by_tag("testcase")
+        result, dom = run_and_parse("-o", "junit_logging=%s" % junit_logging)
+        node = dom.find_first_by_tag("testsuite")
+        tnode = node.find_first_by_tag("testcase")
+        if junit_logging in ["system-err", "out-err", "all"]:
+            assert len(tnode.find_by_tag("system-err")) == 1
+        else:
+            assert len(tnode.find_by_tag("system-err")) == 0
 
-        has_err_logging = junit_logging in ["system-err", "out-err", "all"]
-        expected_err_output_len = 1 if has_err_logging else 0
-        assert len(tnode.find_by_tag("system-err")) == expected_err_output_len
-
-        has_out_logigng = junit_logging in ("log", "system-out", "out-err", "all")
-        expected_out_output_len = 1 if has_out_logigng else 0
-
-        assert len(tnode.find_by_tag("system-out")) == expected_out_output_len
+        if junit_logging in ["log", "system-out", "out-err", "all"]:
+            assert len(tnode.find_by_tag("system-out")) == 1
+        else:
+            assert len(tnode.find_by_tag("system-out")) == 0
 
     @parametrize_families
     def test_xfailure_xpass(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -849,16 +720,16 @@ class TestPython:
                 pass
         """
         )
-        _result, dom = run_and_parse(family=xunit_family)
+        result, dom = run_and_parse(family=xunit_family)
         # assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(skipped=0, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="test_xfailure_xpass", name="test_xpass")
 
     @parametrize_families
     def test_xfailure_xpass_strict(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -868,43 +739,44 @@ class TestPython:
                 pass
         """
         )
-        _result, dom = run_and_parse(family=xunit_family)
+        result, dom = run_and_parse(family=xunit_family)
         # assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(skipped=0, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(classname="test_xfailure_xpass_strict", name="test_xpass")
-        fnode = tnode.get_first_by_tag("failure")
+        fnode = tnode.find_first_by_tag("failure")
         fnode.assert_attr(message="[XPASS(strict)] This needs to fail!")
 
     @parametrize_families
     def test_collect_error(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makepyfile("syntax error")
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(errors=1, tests=1)
-        tnode = node.get_first_by_tag("testcase")
-        fnode = tnode.get_first_by_tag("error")
+        tnode = node.find_first_by_tag("testcase")
+        fnode = tnode.find_first_by_tag("error")
         fnode.assert_attr(message="collection failure")
         assert "SyntaxError" in fnode.toxml()
 
     def test_unicode(self, pytester: Pytester, run_and_parse: RunAndParse) -> None:
         value = "hx\xc4\x85\xc4\x87\n"
         pytester.makepyfile(
-            f"""\
+            """\
             # coding: latin1
             def test_hello():
-                print({value!r})
+                print(%r)
                 assert 0
             """
+            % value
         )
         result, dom = run_and_parse()
         assert result.ret == 1
-        tnode = dom.get_first_by_tag("testcase")
-        fnode = tnode.get_first_by_tag("failure")
+        tnode = dom.find_first_by_tag("testcase")
+        fnode = tnode.find_first_by_tag("failure")
         assert "hx" in fnode.toxml()
 
     def test_assertion_binchars(
@@ -921,15 +793,12 @@ class TestPython:
                 assert M1 == M2
             """
         )
-        _result, dom = run_and_parse()
+        result, dom = run_and_parse()
         print(dom.toxml())
 
     @pytest.mark.parametrize("junit_logging", ["no", "system-out"])
     def test_pass_captures_stdout(
-        self,
-        pytester: Pytester,
-        run_and_parse: RunAndParse,
-        junit_logging: _JunitLogging,
+        self, pytester: Pytester, run_and_parse: RunAndParse, junit_logging: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -937,25 +806,22 @@ class TestPython:
                 print('hello-stdout')
         """
         )
-        _result, dom = run_and_parse("-o", f"junit_logging={junit_logging}")
-        node = dom.get_first_by_tag("testsuite")
-        pnode = node.get_first_by_tag("testcase")
+        result, dom = run_and_parse("-o", "junit_logging=%s" % junit_logging)
+        node = dom.find_first_by_tag("testsuite")
+        pnode = node.find_first_by_tag("testcase")
         if junit_logging == "no":
-            assert not node.find_by_tag("system-out"), (
-                "system-out should not be generated"
-            )
+            assert not node.find_by_tag(
+                "system-out"
+            ), "system-out should not be generated"
         if junit_logging == "system-out":
-            systemout = pnode.get_first_by_tag("system-out")
-            assert "hello-stdout" in systemout.toxml(), (
-                "'hello-stdout' should be in system-out"
-            )
+            systemout = pnode.find_first_by_tag("system-out")
+            assert (
+                "hello-stdout" in systemout.toxml()
+            ), "'hello-stdout' should be in system-out"
 
     @pytest.mark.parametrize("junit_logging", ["no", "system-err"])
     def test_pass_captures_stderr(
-        self,
-        pytester: Pytester,
-        run_and_parse: RunAndParse,
-        junit_logging: _JunitLogging,
+        self, pytester: Pytester, run_and_parse: RunAndParse, junit_logging: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -964,25 +830,22 @@ class TestPython:
                 sys.stderr.write('hello-stderr')
         """
         )
-        _result, dom = run_and_parse("-o", f"junit_logging={junit_logging}")
-        node = dom.get_first_by_tag("testsuite")
-        pnode = node.get_first_by_tag("testcase")
+        result, dom = run_and_parse("-o", "junit_logging=%s" % junit_logging)
+        node = dom.find_first_by_tag("testsuite")
+        pnode = node.find_first_by_tag("testcase")
         if junit_logging == "no":
-            assert not node.find_by_tag("system-err"), (
-                "system-err should not be generated"
-            )
+            assert not node.find_by_tag(
+                "system-err"
+            ), "system-err should not be generated"
         if junit_logging == "system-err":
-            systemerr = pnode.get_first_by_tag("system-err")
-            assert "hello-stderr" in systemerr.toxml(), (
-                "'hello-stderr' should be in system-err"
-            )
+            systemerr = pnode.find_first_by_tag("system-err")
+            assert (
+                "hello-stderr" in systemerr.toxml()
+            ), "'hello-stderr' should be in system-err"
 
     @pytest.mark.parametrize("junit_logging", ["no", "system-out"])
     def test_setup_error_captures_stdout(
-        self,
-        pytester: Pytester,
-        run_and_parse: RunAndParse,
-        junit_logging: _JunitLogging,
+        self, pytester: Pytester, run_and_parse: RunAndParse, junit_logging: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -996,25 +859,22 @@ class TestPython:
                 pass
         """
         )
-        _result, dom = run_and_parse("-o", f"junit_logging={junit_logging}")
-        node = dom.get_first_by_tag("testsuite")
-        pnode = node.get_first_by_tag("testcase")
+        result, dom = run_and_parse("-o", "junit_logging=%s" % junit_logging)
+        node = dom.find_first_by_tag("testsuite")
+        pnode = node.find_first_by_tag("testcase")
         if junit_logging == "no":
-            assert not node.find_by_tag("system-out"), (
-                "system-out should not be generated"
-            )
+            assert not node.find_by_tag(
+                "system-out"
+            ), "system-out should not be generated"
         if junit_logging == "system-out":
-            systemout = pnode.get_first_by_tag("system-out")
-            assert "hello-stdout" in systemout.toxml(), (
-                "'hello-stdout' should be in system-out"
-            )
+            systemout = pnode.find_first_by_tag("system-out")
+            assert (
+                "hello-stdout" in systemout.toxml()
+            ), "'hello-stdout' should be in system-out"
 
     @pytest.mark.parametrize("junit_logging", ["no", "system-err"])
     def test_setup_error_captures_stderr(
-        self,
-        pytester: Pytester,
-        run_and_parse: RunAndParse,
-        junit_logging: _JunitLogging,
+        self, pytester: Pytester, run_and_parse: RunAndParse, junit_logging: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -1029,25 +889,22 @@ class TestPython:
                 pass
         """
         )
-        _result, dom = run_and_parse("-o", f"junit_logging={junit_logging}")
-        node = dom.get_first_by_tag("testsuite")
-        pnode = node.get_first_by_tag("testcase")
+        result, dom = run_and_parse("-o", "junit_logging=%s" % junit_logging)
+        node = dom.find_first_by_tag("testsuite")
+        pnode = node.find_first_by_tag("testcase")
         if junit_logging == "no":
-            assert not node.find_by_tag("system-err"), (
-                "system-err should not be generated"
-            )
+            assert not node.find_by_tag(
+                "system-err"
+            ), "system-err should not be generated"
         if junit_logging == "system-err":
-            systemerr = pnode.get_first_by_tag("system-err")
-            assert "hello-stderr" in systemerr.toxml(), (
-                "'hello-stderr' should be in system-err"
-            )
+            systemerr = pnode.find_first_by_tag("system-err")
+            assert (
+                "hello-stderr" in systemerr.toxml()
+            ), "'hello-stderr' should be in system-err"
 
     @pytest.mark.parametrize("junit_logging", ["no", "system-out"])
     def test_avoid_double_stdout(
-        self,
-        pytester: Pytester,
-        run_and_parse: RunAndParse,
-        junit_logging: _JunitLogging,
+        self, pytester: Pytester, run_and_parse: RunAndParse, junit_logging: str
     ) -> None:
         pytester.makepyfile(
             """
@@ -1063,15 +920,15 @@ class TestPython:
                 sys.stdout.write('hello-stdout call')
         """
         )
-        _result, dom = run_and_parse("-o", f"junit_logging={junit_logging}")
-        node = dom.get_first_by_tag("testsuite")
-        pnode = node.get_first_by_tag("testcase")
+        result, dom = run_and_parse("-o", "junit_logging=%s" % junit_logging)
+        node = dom.find_first_by_tag("testsuite")
+        pnode = node.find_first_by_tag("testcase")
         if junit_logging == "no":
-            assert not node.find_by_tag("system-out"), (
-                "system-out should not be generated"
-            )
+            assert not node.find_by_tag(
+                "system-out"
+            ), "system-out should not be generated"
         if junit_logging == "system-out":
-            systemout = pnode.get_first_by_tag("system-out")
+            systemout = pnode.find_first_by_tag("system-out")
             assert "hello-stdout call" in systemout.toxml()
             assert "hello-stdout teardown" in systemout.toxml()
 
@@ -1085,18 +942,18 @@ def test_mangle_test_address() -> None:
 
 
 def test_dont_configure_on_workers(tmp_path: Path) -> None:
-    gotten: list[object] = []
+    gotten: List[object] = []
 
     class FakeConfig:
         if TYPE_CHECKING:
             workerinput = None
 
-        def __init__(self) -> None:
+        def __init__(self):
             self.pluginmanager = self
             self.option = self
             self.stash = Stash()
 
-        def getini(self, name: str) -> str:
+        def getini(self, name):
             return "pytest"
 
         junitprefix = None
@@ -1117,7 +974,7 @@ def test_dont_configure_on_workers(tmp_path: Path) -> None:
 class TestNonPython:
     @parametrize_families
     def test_summing_simple(
-        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+        self, pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
     ) -> None:
         pytester.makeconftest(
             """
@@ -1132,21 +989,21 @@ class TestNonPython:
                     return "custom item runtest failed"
         """
         )
-        pytester.path.joinpath("myfile.xyz").write_text("hello", encoding="utf-8")
+        pytester.path.joinpath("myfile.xyz").write_text("hello")
         result, dom = run_and_parse(family=xunit_family)
         assert result.ret
-        node = dom.get_first_by_tag("testsuite")
+        node = dom.find_first_by_tag("testsuite")
         node.assert_attr(errors=0, failures=1, skipped=0, tests=1)
-        tnode = node.get_first_by_tag("testcase")
+        tnode = node.find_first_by_tag("testcase")
         tnode.assert_attr(name="myfile.xyz")
-        fnode = tnode.get_first_by_tag("failure")
+        fnode = tnode.find_first_by_tag("failure")
         fnode.assert_attr(message="custom item runtest failed")
         assert "custom item runtest failed" in fnode.toxml()
 
 
 @pytest.mark.parametrize("junit_logging", ["no", "system-out"])
-def test_nullbyte(pytester: Pytester, junit_logging: _JunitLogging) -> None:
-    # A null byte cannot occur in XML (see section 2.2 of the spec)
+def test_nullbyte(pytester: Pytester, junit_logging: str) -> None:
+    # A null byte can not occur in XML (see section 2.2 of the spec)
     pytester.makepyfile(
         """
         import sys
@@ -1157,8 +1014,8 @@ def test_nullbyte(pytester: Pytester, junit_logging: _JunitLogging) -> None:
     """
     )
     xmlf = pytester.path.joinpath("junit.xml")
-    pytester.runpytest(f"--junitxml={xmlf}", "-o", f"junit_logging={junit_logging}")
-    text = xmlf.read_text(encoding="utf-8")
+    pytester.runpytest("--junitxml=%s" % xmlf, "-o", "junit_logging=%s" % junit_logging)
+    text = xmlf.read_text()
     assert "\x00" not in text
     if junit_logging == "system-out":
         assert "#x00" in text
@@ -1167,7 +1024,7 @@ def test_nullbyte(pytester: Pytester, junit_logging: _JunitLogging) -> None:
 
 
 @pytest.mark.parametrize("junit_logging", ["no", "system-out"])
-def test_nullbyte_replace(pytester: Pytester, junit_logging: _JunitLogging) -> None:
+def test_nullbyte_replace(pytester: Pytester, junit_logging: str) -> None:
     # Check if the null byte gets replaced
     pytester.makepyfile(
         """
@@ -1179,8 +1036,8 @@ def test_nullbyte_replace(pytester: Pytester, junit_logging: _JunitLogging) -> N
     """
     )
     xmlf = pytester.path.joinpath("junit.xml")
-    pytester.runpytest(f"--junitxml={xmlf}", "-o", f"junit_logging={junit_logging}")
-    text = xmlf.read_text(encoding="utf-8")
+    pytester.runpytest("--junitxml=%s" % xmlf, "-o", "junit_logging=%s" % junit_logging)
+    text = xmlf.read_text()
     if junit_logging == "system-out":
         assert "#x0" in text
     if junit_logging == "no":
@@ -1191,6 +1048,9 @@ def test_invalid_xml_escape() -> None:
     # Test some more invalid xml chars, the full range should be
     # tested really but let's just test the edges of the ranges
     # instead.
+    # XXX This only tests low unicode character points for now as
+    #     there are some issues with the testing infrastructure for
+    #     the higher ones.
     # XXX Testing 0xD (\r) is tricky as it overwrites the just written
     #     line in the output, so we skip it too.
     invalid = (
@@ -1205,15 +1065,16 @@ def test_invalid_xml_escape() -> None:
         0xDFFF,
         0xFFFE,
         0x0FFFF,
-    )
-    valid = (0x9, 0xA, 0x20, 0xD, 0xD7FF, 0xE000, 0xFFFD, 0x10000, 0x10FFFF)
+    )  # , 0x110000)
+    valid = (0x9, 0xA, 0x20)
+    # 0xD, 0xD7FF, 0xE000, 0xFFFD, 0x10000, 0x10FFFF)
 
     for i in invalid:
         got = bin_xml_escape(chr(i))
         if i <= 0xFF:
-            expected = f"#x{i:02X}"
+            expected = "#x%02X" % i
         else:
-            expected = f"#x{i:04X}"
+            expected = "#x%04X" % i
         assert got == expected
     for i in valid:
         assert chr(i) == bin_xml_escape(chr(i))
@@ -1276,7 +1137,7 @@ def test_escaped_parametrized_names_xml(
     )
     result, dom = run_and_parse()
     assert result.ret == 0
-    node = dom.get_first_by_tag("testcase")
+    node = dom.find_first_by_tag("testcase")
     node.assert_attr(name="test_func[\\x00]")
 
 
@@ -1293,7 +1154,7 @@ def test_double_colon_split_function_issue469(
     )
     result, dom = run_and_parse()
     assert result.ret == 0
-    node = dom.get_first_by_tag("testcase")
+    node = dom.find_first_by_tag("testcase")
     node.assert_attr(classname="test_double_colon_split_function_issue469")
     node.assert_attr(name="test_func[double::colon]")
 
@@ -1312,7 +1173,7 @@ def test_double_colon_split_method_issue469(
     )
     result, dom = run_and_parse()
     assert result.ret == 0
-    node = dom.get_first_by_tag("testcase")
+    node = dom.find_first_by_tag("testcase")
     node.assert_attr(classname="test_double_colon_split_method_issue469.TestClass")
     node.assert_attr(name="test_func[double::colon]")
 
@@ -1324,25 +1185,25 @@ def test_unicode_issue368(pytester: Pytester) -> None:
 
     class Report(BaseReport):
         longrepr = ustr
-        sections: list[tuple[str, str]] = []
+        sections: List[Tuple[str, str]] = []
+        nodeid = "something"
         location = "tests/filename.py", 42, "TestClass.method"
         when = "teardown"
 
     test_report = cast(TestReport, Report())
-    test_report.nodeid = "something"
 
     # hopefully this is not too brittle ...
     log.pytest_sessionstart()
     node_reporter = log._opentestcase(test_report)
     node_reporter.append_failure(test_report)
-    node_reporter.append_collect_error(cast(CollectReport, test_report))
-    node_reporter.append_collect_skipped(cast(CollectReport, test_report))
+    node_reporter.append_collect_error(test_report)
+    node_reporter.append_collect_skipped(test_report)
     node_reporter.append_error(test_report)
     test_report.longrepr = "filename", 1, ustr
     node_reporter.append_skipped(test_report)
     test_report.longrepr = "filename", 1, "Skipped: 卡嘣嘣"
     node_reporter.append_skipped(test_report)
-    test_report.wasxfail = ustr
+    test_report.wasxfail = ustr  # type: ignore[attr-defined]
     node_reporter.append_skipped(test_report)
     log.pytest_sessionfinish()
 
@@ -1360,43 +1221,13 @@ def test_record_property(pytester: Pytester, run_and_parse: RunAndParse) -> None
     """
     )
     result, dom = run_and_parse()
-    node = dom.get_first_by_tag("testsuite")
-    tnode = node.get_first_by_tag("testcase")
-    psnode = tnode.get_first_by_tag("properties")
+    node = dom.find_first_by_tag("testsuite")
+    tnode = node.find_first_by_tag("testcase")
+    psnode = tnode.find_first_by_tag("properties")
     pnodes = psnode.find_by_tag("property")
     pnodes[0].assert_attr(name="bar", value="1")
     pnodes[1].assert_attr(name="foo", value="<1")
     result.stdout.fnmatch_lines(["*= 1 passed in *"])
-
-
-def test_record_property_on_test_and_teardown_failure(
-    pytester: Pytester, run_and_parse: RunAndParse
-) -> None:
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture
-        def other(record_property):
-            record_property("bar", 1)
-            yield
-            assert 0
-
-        def test_record(record_property, other):
-            record_property("foo", "<1")
-            assert 0
-    """
-    )
-    result, dom = run_and_parse()
-    node = dom.get_first_by_tag("testsuite")
-    tnodes = node.find_by_tag("testcase")
-    for tnode in tnodes:
-        psnode = tnode.get_first_by_tag("properties")
-        assert psnode, f"testcase didn't had expected properties:\n{tnode}"
-        pnodes = psnode.find_by_tag("property")
-        pnodes[0].assert_attr(name="bar", value="1")
-        pnodes[1].assert_attr(name="foo", value="<1")
-    result.stdout.fnmatch_lines(["*= 1 failed, 1 error *"])
 
 
 def test_record_property_same_name(
@@ -1409,10 +1240,10 @@ def test_record_property_same_name(
             record_property("foo", "baz")
     """
     )
-    _result, dom = run_and_parse()
-    node = dom.get_first_by_tag("testsuite")
-    tnode = node.get_first_by_tag("testcase")
-    psnode = tnode.get_first_by_tag("properties")
+    result, dom = run_and_parse()
+    node = dom.find_first_by_tag("testsuite")
+    tnode = node.find_first_by_tag("testcase")
+    psnode = tnode.find_first_by_tag("properties")
     pnodes = psnode.find_by_tag("property")
     pnodes[0].assert_attr(name="foo", value="bar")
     pnodes[1].assert_attr(name="foo", value="baz")
@@ -1423,10 +1254,12 @@ def test_record_fixtures_without_junitxml(
     pytester: Pytester, fixture_name: str
 ) -> None:
     pytester.makepyfile(
-        f"""
+        """
         def test_record({fixture_name}):
             {fixture_name}("foo", "bar")
-    """
+    """.format(
+            fixture_name=fixture_name
+        )
     )
     result = pytester.runpytest()
     assert result.ret == 0
@@ -1452,8 +1285,8 @@ def test_record_attribute(pytester: Pytester, run_and_parse: RunAndParse) -> Non
     """
     )
     result, dom = run_and_parse()
-    node = dom.get_first_by_tag("testsuite")
-    tnode = node.get_first_by_tag("testcase")
+    node = dom.find_first_by_tag("testsuite")
+    tnode = node.find_first_by_tag("testcase")
     tnode.assert_attr(bar="1")
     tnode.assert_attr(foo="<1")
     result.stdout.fnmatch_lines(
@@ -1474,7 +1307,7 @@ def test_record_fixtures_xunit2(
     """
     )
     pytester.makepyfile(
-        f"""
+        """
         import pytest
 
         @pytest.fixture
@@ -1482,18 +1315,22 @@ def test_record_fixtures_xunit2(
             {fixture_name}("bar", 1)
         def test_record({fixture_name}, other):
             {fixture_name}("foo", "<1");
-    """
+    """.format(
+            fixture_name=fixture_name
+        )
     )
 
-    result, _dom = run_and_parse(family=None)
+    result, dom = run_and_parse(family=None)
     expected_lines = []
     if fixture_name == "record_xml_attribute":
         expected_lines.append(
             "*test_record_fixtures_xunit2.py:6:*record_xml_attribute is an experimental feature"
         )
     expected_lines = [
-        f"*test_record_fixtures_xunit2.py:6:*{fixture_name} is incompatible "
-        "with junit_family 'xunit2' (use 'legacy' or 'xunit1')"
+        "*test_record_fixtures_xunit2.py:6:*{fixture_name} is incompatible "
+        "with junit_family 'xunit2' (use 'legacy' or 'xunit1')".format(
+            fixture_name=fixture_name
+        )
     ]
     result.stdout.fnmatch_lines(expected_lines)
 
@@ -1515,7 +1352,7 @@ def test_random_report_log_xdist(
     """
     )
     _, dom = run_and_parse("-n2")
-    suite_node = dom.get_first_by_tag("testsuite")
+    suite_node = dom.find_first_by_tag("testsuite")
     failed = []
     for case_node in suite_node.find_by_tag("testcase"):
         if case_node.find_first_by_tag("failure"):
@@ -1526,7 +1363,7 @@ def test_random_report_log_xdist(
 
 @parametrize_families
 def test_root_testsuites_tag(
-    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
 ) -> None:
     pytester.makepyfile(
         """
@@ -1537,7 +1374,6 @@ def test_root_testsuites_tag(
     _, dom = run_and_parse(family=xunit_family)
     root = dom.get_unique_child
     assert root.tag == "testsuites"
-    root.assert_attr(name="pytest tests")
     suite_node = root.get_unique_child
     assert suite_node.tag == "testsuite"
 
@@ -1550,7 +1386,7 @@ def test_runs_twice(pytester: Pytester, run_and_parse: RunAndParse) -> None:
     """
     )
 
-    result, dom = run_and_parse("--keep-duplicates", f, f)
+    result, dom = run_and_parse(f, f)
     result.stdout.no_fnmatch_line("*INTERNALERROR*")
     first, second = (x["classname"] for x in dom.find_by_tag("testcase"))
     assert first == second
@@ -1611,12 +1447,7 @@ def test_fancy_items_regression(pytester: Pytester, run_and_parse: RunAndParse) 
 
     result.stdout.no_fnmatch_line("*INTERNALERROR*")
 
-    items = sorted(
-        f"{x['classname']} {x['name']}"
-        # dom is a DomNode not a mapping, it's not possible to ** it.
-        for x in dom.find_by_tag("testcase")
-    )
-
+    items = sorted("%(classname)s %(name)s" % x for x in dom.find_by_tag("testcase"))
     import pprint
 
     pprint.pprint(items)
@@ -1632,9 +1463,13 @@ def test_fancy_items_regression(pytester: Pytester, run_and_parse: RunAndParse) 
 
 
 @parametrize_families
-def test_global_properties(pytester: Pytester, xunit_family: _JunitFamily) -> None:
+def test_global_properties(pytester: Pytester, xunit_family: str) -> None:
     path = pytester.path.joinpath("test_global_properties.xml")
     log = LogXML(str(path), None, family=xunit_family)
+
+    class Report(BaseReport):
+        sections: List[Tuple[str, str]] = []
+        nodeid = "test_node_id"
 
     log.pytest_sessionstart()
     log.add_global_property("foo", "1")
@@ -1669,12 +1504,12 @@ def test_url_property(pytester: Pytester) -> None:
 
     class Report(BaseReport):
         longrepr = "FooBarBaz"
-        sections: list[tuple[str, str]] = []
+        sections: List[Tuple[str, str]] = []
+        nodeid = "something"
         location = "tests/filename.py", 42, "TestClass.method"
         url = test_url
 
     test_report = cast(TestReport, Report())
-    test_report.nodeid = "something"
 
     log.pytest_sessionstart()
     node_reporter = log._opentestcase(test_report)
@@ -1683,14 +1518,14 @@ def test_url_property(pytester: Pytester) -> None:
 
     test_case = minidom.parse(str(path)).getElementsByTagName("testcase")[0]
 
-    assert test_case.getAttribute("url") == test_url, (
-        "The URL did not get written to the xml"
-    )
+    assert (
+        test_case.getAttribute("url") == test_url
+    ), "The URL did not get written to the xml"
 
 
 @parametrize_families
 def test_record_testsuite_property(
-    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
 ) -> None:
     pytester.makepyfile(
         """
@@ -1703,11 +1538,10 @@ def test_record_testsuite_property(
     )
     result, dom = run_and_parse(family=xunit_family)
     assert result.ret == 0
-    node = dom.get_first_by_tag("testsuite")
-    properties_node = node.get_first_by_tag("properties")
-    p1_node, p2_node = properties_node.find_by_tag(
-        "property",
-    )[:2]
+    node = dom.find_first_by_tag("testsuite")
+    properties_node = node.find_first_by_tag("properties")
+    p1_node = properties_node.find_nth_by_tag("property", 0)
+    p2_node = properties_node.find_nth_by_tag("property", 1)
     p1_node.assert_attr(name="stats", value="all good")
     p2_node.assert_attr(name="stats", value="10")
 
@@ -1744,18 +1578,17 @@ def test_record_testsuite_property_type_checking(
 @pytest.mark.parametrize("suite_name", ["my_suite", ""])
 @parametrize_families
 def test_set_suite_name(
-    pytester: Pytester,
-    suite_name: str,
-    run_and_parse: RunAndParse,
-    xunit_family: _JunitFamily,
+    pytester: Pytester, suite_name: str, run_and_parse: RunAndParse, xunit_family: str
 ) -> None:
     if suite_name:
         pytester.makeini(
-            f"""
+            """
             [pytest]
             junit_suite_name={suite_name}
-            junit_family={xunit_family}
-        """
+            junit_family={family}
+        """.format(
+                suite_name=suite_name, family=xunit_family
+            )
         )
         expected = suite_name
     else:
@@ -1768,9 +1601,9 @@ def test_set_suite_name(
             pass
     """
     )
-    result, dom = run_and_parse(family=xunit_family, suite_name=expected)
+    result, dom = run_and_parse(family=xunit_family)
     assert result.ret == 0
-    node = dom.get_first_by_tag("testsuite")
+    node = dom.find_first_by_tag("testsuite")
     node.assert_attr(name=expected)
 
 
@@ -1786,62 +1619,25 @@ def test_escaped_skipreason_issue3533(
     """
     )
     _, dom = run_and_parse()
-    node = dom.get_first_by_tag("testcase")
-    snode = node.get_first_by_tag("skipped")
+    node = dom.find_first_by_tag("testcase")
+    snode = node.find_first_by_tag("skipped")
     assert "1 <> 2" in snode.text
     snode.assert_attr(message="1 <> 2")
 
 
-def test_bin_escaped_skipreason(pytester: Pytester, run_and_parse: RunAndParse) -> None:
-    """Escape special characters from mark.skip reason (#11842)."""
-    pytester.makepyfile(
-        """
-        import pytest
-        @pytest.mark.skip("\33[31;1mred\33[0m")
-        def test_skip():
-            pass
-    """
-    )
-    _, dom = run_and_parse()
-    node = dom.get_first_by_tag("testcase")
-    snode = node.get_first_by_tag("skipped")
-    assert "#x1B[31;1mred#x1B[0m" in snode.text
-    snode.assert_attr(message="#x1B[31;1mred#x1B[0m")
-
-
-def test_escaped_setup_teardown_error(
-    pytester: Pytester, run_and_parse: RunAndParse
-) -> None:
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture()
-        def my_setup():
-            raise Exception("error: \033[31mred\033[m")
-
-        def test_esc(my_setup):
-            pass
-    """
-    )
-    _, dom = run_and_parse()
-    node = dom.get_first_by_tag("testcase")
-    snode = node.get_first_by_tag("error")
-    assert "#x1B[31mred#x1B[m" in snode["message"]
-    assert "#x1B[31mred#x1B[m" in snode.text
-
-
 @parametrize_families
 def test_logging_passing_tests_disabled_does_not_log_test_output(
-    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: _JunitFamily
+    pytester: Pytester, run_and_parse: RunAndParse, xunit_family: str
 ) -> None:
     pytester.makeini(
-        f"""
+        """
         [pytest]
         junit_log_passing_tests=False
         junit_logging=system-out
-        junit_family={xunit_family}
-    """
+        junit_family={family}
+    """.format(
+            family=xunit_family
+        )
     )
     pytester.makepyfile(
         """
@@ -1857,7 +1653,7 @@ def test_logging_passing_tests_disabled_does_not_log_test_output(
     )
     result, dom = run_and_parse(family=xunit_family)
     assert result.ret == 0
-    node = dom.get_first_by_tag("testcase")
+    node = dom.find_first_by_tag("testcase")
     assert len(node.find_by_tag("system-err")) == 0
     assert len(node.find_by_tag("system-out")) == 0
 
@@ -1866,16 +1662,18 @@ def test_logging_passing_tests_disabled_does_not_log_test_output(
 @pytest.mark.parametrize("junit_logging", ["no", "system-out", "system-err"])
 def test_logging_passing_tests_disabled_logs_output_for_failing_test_issue5430(
     pytester: Pytester,
-    junit_logging: _JunitLogging,
+    junit_logging: str,
     run_and_parse: RunAndParse,
-    xunit_family: _JunitFamily,
+    xunit_family: str,
 ) -> None:
     pytester.makeini(
-        f"""
+        """
         [pytest]
         junit_log_passing_tests=False
-        junit_family={xunit_family}
-    """
+        junit_family={family}
+    """.format(
+            family=xunit_family
+        )
     )
     pytester.makepyfile(
         """
@@ -1889,10 +1687,10 @@ def test_logging_passing_tests_disabled_logs_output_for_failing_test_issue5430(
     """
     )
     result, dom = run_and_parse(
-        "-o", f"junit_logging={junit_logging}", family=xunit_family
+        "-o", "junit_logging=%s" % junit_logging, family=xunit_family
     )
     assert result.ret == 1
-    node = dom.get_first_by_tag("testcase")
+    node = dom.find_first_by_tag("testcase")
     if junit_logging == "system-out":
         assert len(node.find_by_tag("system-err")) == 0
         assert len(node.find_by_tag("system-out")) == 1
@@ -1903,77 +1701,3 @@ def test_logging_passing_tests_disabled_logs_output_for_failing_test_issue5430(
         assert junit_logging == "no"
         assert len(node.find_by_tag("system-err")) == 0
         assert len(node.find_by_tag("system-out")) == 0
-
-
-def test_no_message_quiet(pytester: Pytester) -> None:
-    """Do not show the summary banner when --quiet is given (#13700)."""
-    pytester.makepyfile("def test(): pass")
-    result = pytester.runpytest("--junitxml=pytest.xml")
-    result.stdout.fnmatch_lines("* generated xml file: *")
-
-    result = pytester.runpytest("--junitxml=pytest.xml", "--quiet")
-    result.stdout.no_fnmatch_line("* generated xml file: *")
-
-
-@pytest.mark.parametrize(
-    ("name", "value"),
-    [
-        ("junit_logging", "stdout"),
-        ("junit_duration_report", "setup"),
-        ("junit_family", "xunit3"),
-    ],
-)
-def test_invalid_junit_option_value(pytester: Pytester, name: str, value: str) -> None:
-    """Invalid junit option values fail with a clean usage error."""
-    pytester.makeini(
-        f"""
-        [pytest]
-        {name} = {value}
-        """
-    )
-    result = pytester.runpytest("--junitxml=junit.xml")
-    assert result.ret == pytest.ExitCode.USAGE_ERROR
-    result.stderr.fnmatch_lines(
-        [f"*ERROR: *config option '{name}' expects one of *, got '{value}'"]
-    )
-
-
-@pytest.mark.parametrize(
-    "msg",
-    [
-        "",
-        "assert 0",
-        "AssertionError: Regex pattern did not match.\n"
-        "  Expected regex: 'foo'\n"
-        "  Actual message: 'bar'",
-        "x" * 500,
-        "trailing newline\n",
-    ],
-)
-def test_shorten_message_keeps_short_messages(msg: str) -> None:
-    assert shorten_message(msg) == msg
-
-
-def test_shorten_message_cuts_on_line_boundary() -> None:
-    msg = "\n".join(f"line {i:3}" for i in range(100))
-    assert shorten_message(msg, budget=20) == (
-        "line   0\nline   1\n[+98 more lines; full report in element text]"
-    )
-
-
-def test_shorten_message_cuts_single_long_line() -> None:
-    assert shorten_message("x" * 30, budget=10) == (
-        "xxxxxxxxxx...\n[truncated; full report in element text]"
-    )
-
-
-def test_shorten_message_cuts_long_first_line_with_more_lines() -> None:
-    assert shorten_message("x" * 30 + "\nsecond", budget=10) == (
-        "xxxxxxxxxx...\n[+1 more line; full report in element text]"
-    )
-
-
-def test_shorten_message_before_escaping() -> None:
-    """Shortening happens on the raw text, so escapes are never split."""
-    escaped = bin_xml_escape(shorten_message("\x1b" * 20, budget=5))
-    assert escaped == "#x1B" * 5 + "...\n[truncated; full report in element text]"

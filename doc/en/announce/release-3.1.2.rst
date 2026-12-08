@@ -14,7 +14,7 @@ Thanks to all who contributed to this release, among them:
 * Andreas Pelme
 * ApaDoctor
 * Bruno Oliveira
-* Freya Bruhin
+* Florian Bruhin
 * Ronny Pfannschmidt
 * Segev Finer
 

@@ -1,1 +1,0 @@
-The ``file`` attribute of ``<testcase>`` elements in JUnit XML reports (``junit_family=xunit1``/``legacy``) now always uses ``/`` as path separator, matching the node ID, instead of ``\`` on Windows.

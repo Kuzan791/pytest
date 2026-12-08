@@ -21,14 +21,14 @@ it's an **xpass** and will be reported in the test summary.
 
 ``pytest`` counts and lists *skip* and *xfail* tests separately. Detailed
 information about skipped/xfailed tests is not shown by default to avoid
-cluttering the output.  You can use the :option:`-r` option to see details
+cluttering the output.  You can use the ``-r`` option to see details
 corresponding to the "short" letters shown in the test progress:
 
 .. code-block:: bash
 
     pytest -rxXs  # show extra info on xfailed, xpassed, and skipped tests
 
-More details on the :option:`-r` option can be found by running ``pytest -h``.
+More details on the ``-r`` option can be found by running ``pytest -h``.
 
 (See :ref:`how to change command line options defaults`)
 
@@ -47,7 +47,8 @@ which may be passed an optional ``reason``:
 .. code-block:: python
 
     @pytest.mark.skip(reason="no way of currently testing this")
-    def test_the_unknown(): ...
+    def test_the_unknown():
+        ...
 
 
 Alternatively, it is also possible to skip imperatively during test execution or setup
@@ -84,15 +85,16 @@ It is also possible to skip the whole module using
 
 If you wish to skip something conditionally then you can use ``skipif`` instead.
 Here is an example of marking a test function to be skipped
-when run on an interpreter earlier than Python3.13:
+when run on an interpreter earlier than Python3.10:
 
 .. code-block:: python
 
     import sys
 
 
-    @pytest.mark.skipif(sys.version_info < (3, 13), reason="requires python3.13 or higher")
-    def test_function(): ...
+    @pytest.mark.skipif(sys.version_info < (3, 10), reason="requires python3.10 or higher")
+    def test_function():
+        ...
 
 If the condition evaluates to ``True`` during collection, the test function will be skipped,
 with the specified reason appearing in the summary when using ``-rs``.
@@ -110,7 +112,8 @@ You can share ``skipif`` markers between modules.  Consider this test module:
 
 
     @minversion
-    def test_function(): ...
+    def test_function():
+        ...
 
 You can import the marker and reuse it in another test module:
 
@@ -121,7 +124,8 @@ You can import the marker and reuse it in another test module:
 
 
     @minversion
-    def test_anotherfunction(): ...
+    def test_anotherfunction():
+        ...
 
 For larger test suites it's usually a good idea to have one file
 where you define the markers which you then consistently apply
@@ -228,7 +232,8 @@ expect a test to fail:
 .. code-block:: python
 
     @pytest.mark.xfail
-    def test_function(): ...
+    def test_function():
+        ...
 
 This test will run but no traceback will be reported when it fails. Instead, terminal
 reporting will list it in the "expected to fail" (``XFAIL``) or "unexpectedly
@@ -270,7 +275,8 @@ that condition as the first parameter:
 .. code-block:: python
 
     @pytest.mark.xfail(sys.platform == "win32", reason="bug in a 3rd party library")
-    def test_function(): ...
+    def test_function():
+        ...
 
 Note that you have to pass a reason as well (see the parameter description at
 :ref:`pytest.mark.xfail ref`).
@@ -283,7 +289,8 @@ You can specify the motive of an expected failure with the ``reason`` parameter:
 .. code-block:: python
 
     @pytest.mark.xfail(reason="known parser issue")
-    def test_function(): ...
+    def test_function():
+        ...
 
 
 ``raises`` parameter
@@ -295,7 +302,8 @@ a single exception, or a tuple of exceptions, in the ``raises`` argument.
 .. code-block:: python
 
     @pytest.mark.xfail(raises=RuntimeError)
-    def test_function(): ...
+    def test_function():
+        ...
 
 Then the test will be reported as a regular failure if it fails with an
 exception not mentioned in ``raises``.
@@ -303,15 +311,16 @@ exception not mentioned in ``raises``.
 ``run`` parameter
 ~~~~~~~~~~~~~~~~~
 
-If a test should be marked as xfail and reported as such but should not even
-be executed, use the ``run`` parameter as ``False``:
+If a test should be marked as xfail and reported as such but should not be
+even executed, use the ``run`` parameter as ``False``:
 
 .. code-block:: python
 
     @pytest.mark.xfail(run=False)
-    def test_function(): ...
+    def test_function():
+        ...
 
-This is particularly useful for xfailing tests that are crashing the interpreter and should be
+This is specially useful for xfailing tests that are crashing the interpreter and should be
 investigated later.
 
 .. _`xfail strict tutorial`:
@@ -325,27 +334,19 @@ You can change this by setting the ``strict`` keyword-only parameter to ``True``
 .. code-block:: python
 
     @pytest.mark.xfail(strict=True)
-    def test_function(): ...
+    def test_function():
+        ...
 
 
 This will make ``XPASS`` ("unexpectedly passing") results from this test to fail the test suite.
 
 You can change the default value of the ``strict`` parameter using the
-``strict_xfail`` ini option:
+``xfail_strict`` ini option:
 
-.. tab:: toml
+.. code-block:: ini
 
-    .. code-block:: toml
-
-        [pytest]
-        xfail_strict = true
-
-.. tab:: ini
-
-    .. code-block:: ini
-
-        [pytest]
-        strict_xfail = true
+    [pytest]
+    xfail_strict=true
 
 
 Ignoring xfail

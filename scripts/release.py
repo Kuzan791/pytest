@@ -1,12 +1,7 @@
-# mypy: disallow-untyped-defs
 """Invoke development tasks."""
-
-from __future__ import annotations
-
 import argparse
 import os
 from pathlib import Path
-import re
 from subprocess import call
 from subprocess import check_call
 from subprocess import check_output
@@ -15,29 +10,19 @@ from colorama import Fore
 from colorama import init
 
 
-def announce(version: str, template_name: str, doc_version: str) -> None:
+def announce(version, template_name, doc_version):
     """Generates a new release announcement entry in the docs."""
-    # Get our list of authors and co-authors.
-    stdout = check_output(["git", "describe", "--abbrev=0", "--tags"], encoding="UTF-8")
+    # Get our list of authors
+    stdout = check_output(["git", "describe", "--abbrev=0", "--tags"])
+    stdout = stdout.decode("utf-8")
     last_version = stdout.strip()
-    rev_range = f"{last_version}..HEAD"
 
-    authors = check_output(
-        ["git", "log", rev_range, "--format=%aN"], encoding="UTF-8"
-    ).splitlines()
-
-    co_authors_output = check_output(
-        ["git", "log", rev_range, "--format=%(trailers:key=Co-authored-by) "],
-        encoding="UTF-8",
-    )
-    co_authors: list[str] = []
-    for co_author_line in co_authors_output.splitlines():
-        if m := re.search(r"Co-authored-by: (.+?)<", co_author_line):
-            co_authors.append(m.group(1).strip())
+    stdout = check_output(["git", "log", f"{last_version}..HEAD", "--format=%aN"])
+    stdout = stdout.decode("utf-8")
 
     contributors = {
         name
-        for name in authors + co_authors
+        for name in stdout.splitlines()
         if not name.endswith("[bot]") and name != "pytest bot"
     }
 
@@ -76,7 +61,7 @@ def announce(version: str, template_name: str, doc_version: str) -> None:
     check_call(["git", "add", str(target)])
 
 
-def regen(version: str) -> None:
+def regen(version):
     """Call regendoc tool to update examples and pytest output in the docs."""
     print(f"{Fore.CYAN}[generate.regen] {Fore.RESET}Updating docs")
     check_call(
@@ -85,7 +70,7 @@ def regen(version: str) -> None:
     )
 
 
-def fix_formatting() -> None:
+def fix_formatting():
     """Runs pre-commit in all files to ensure they are formatted correctly"""
     print(
         f"{Fore.CYAN}[generate.fix linting] {Fore.RESET}Fixing formatting using pre-commit"
@@ -93,15 +78,13 @@ def fix_formatting() -> None:
     call(["pre-commit", "run", "--all-files"])
 
 
-def check_links() -> None:
+def check_links():
     """Runs sphinx-build to check links"""
     print(f"{Fore.CYAN}[generate.check_links] {Fore.RESET}Checking links")
     check_call(["tox", "-e", "docs-checklinks"])
 
 
-def pre_release(
-    version: str, template_name: str, doc_version: str, *, skip_check_links: bool
-) -> None:
+def pre_release(version, template_name, doc_version, *, skip_check_links):
     """Generates new docs, release announcements and creates a local tag."""
     announce(version, template_name, doc_version)
     regen(version)
@@ -119,12 +102,12 @@ def pre_release(
     print("Please push your branch and open a PR.")
 
 
-def changelog(version: str, write_out: bool = False) -> None:
+def changelog(version, write_out=False):
     addopts = [] if write_out else ["--draft"]
-    check_call(["towncrier", "build", "--yes", "--version", version, *addopts])
+    check_call(["towncrier", "--yes", "--version", version] + addopts)
 
 
-def main() -> None:
+def main():
     init(autoreset=True)
     parser = argparse.ArgumentParser()
     parser.add_argument("version", help="Release version")

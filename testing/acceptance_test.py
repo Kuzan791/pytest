@@ -1,22 +1,14 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-from collections.abc import Sequence
-import dataclasses
-import importlib.metadata
 import os
-from pathlib import Path
-import subprocess
 import sys
 import types
 
-import setuptools
+import attr
 
+import pytest
+from _pytest.compat import importlib_metadata
 from _pytest.config import ExitCode
-from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pathlib import symlink_or_skip
 from _pytest.pytester import Pytester
-import pytest
 
 
 def prepend_pythonpath(*dirs) -> str:
@@ -123,16 +115,16 @@ class TestGeneralUsage:
 
         loaded = []
 
-        @dataclasses.dataclass
+        @attr.s
         class DummyEntryPoint:
-            name: str
-            module: str
-            group: str = "pytest11"
+            name = attr.ib()
+            module = attr.ib()
+            group = "pytest11"
 
             def load(self):
-                mod = importlib.import_module(self.module)
+                __import__(self.module)
                 loaded.append(self.name)
-                return mod
+                return sys.modules[self.module]
 
         entry_points = [
             DummyEntryPoint("myplugin1", "mytestplugin1_module"),
@@ -140,15 +132,15 @@ class TestGeneralUsage:
             DummyEntryPoint("mycov", "mycov_module"),
         ]
 
-        @dataclasses.dataclass
+        @attr.s
         class DummyDist:
-            entry_points: object
-            files: object = ()
+            entry_points = attr.ib()
+            files = ()
 
         def my_dists():
             return (DummyDist(entry_points),)
 
-        monkeypatch.setattr(importlib.metadata, "distributions", my_dists)
+        monkeypatch.setattr(importlib_metadata, "distributions", my_dists)
         params = ("-p", "mycov") if load_cov_early else ()
         pytester.runpytest_inprocess(*params)
         if load_cov_early:
@@ -194,8 +186,7 @@ class TestGeneralUsage:
         assert result.ret == ExitCode.USAGE_ERROR
         result.stderr.fnmatch_lines(
             [
-                f"ERROR: not found: {p2}",
-                "(no match in any of *)",
+                f"ERROR: found no collectors for {p2}",
                 "",
             ]
         )
@@ -277,7 +268,7 @@ class TestGeneralUsage:
     def test_issue109_sibling_conftests_not_loaded(self, pytester: Pytester) -> None:
         sub1 = pytester.mkdir("sub1")
         sub2 = pytester.mkdir("sub2")
-        sub1.joinpath("conftest.py").write_text("assert 0", encoding="utf-8")
+        sub1.joinpath("conftest.py").write_text("assert 0")
         result = pytester.runpytest(sub2)
         assert result.ret == ExitCode.NO_TESTS_COLLECTED
         sub2.joinpath("__init__.py").touch()
@@ -351,45 +342,6 @@ class TestGeneralUsage:
         assert res.ret == 0
         res.stdout.fnmatch_lines(["*1 passed*"])
 
-    def test_direct_addressing_selects_duplicates(self, pytester: Pytester) -> None:
-        p = pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.mark.parametrize("a", [1, 2, 10, 11, 2, 1, 12, 11])
-            def test_func(a):
-                pass
-            """
-        )
-        result = pytester.runpytest(p)
-        result.assert_outcomes(failed=0, passed=8)
-
-    def test_direct_addressing_selects_duplicates_1(self, pytester: Pytester) -> None:
-        p = pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.mark.parametrize("a", [1, 2, 10, 11, 2, 1, 12, 1_1,2_1])
-            def test_func(a):
-                pass
-            """
-        )
-        result = pytester.runpytest(p)
-        result.assert_outcomes(failed=0, passed=9)
-
-    def test_direct_addressing_selects_duplicates_2(self, pytester: Pytester) -> None:
-        p = pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.mark.parametrize("a", ["a","b","c","a","a1"])
-            def test_func(a):
-                pass
-            """
-        )
-        result = pytester.runpytest(p)
-        result.assert_outcomes(failed=0, passed=5)
-
     def test_direct_addressing_notfound(self, pytester: Pytester) -> None:
         p = pytester.makepyfile(
             """
@@ -406,7 +358,7 @@ class TestGeneralUsage:
 
         for name, value in vars(hookspec).items():
             if name.startswith("pytest_"):
-                assert value.__doc__, f"no docstring for {name}"
+                assert value.__doc__, "no docstring for %s" % name
 
     def test_initialization_error_issue49(self, pytester: Pytester) -> None:
         pytester.makeconftest(
@@ -511,13 +463,12 @@ class TestGeneralUsage:
     ) -> None:
         """Test that str values passed to main() as `plugins` arg are
         interpreted as module names to be imported and registered (#855)."""
-        # A plugin which cannot be found is a usage error, reported through the
-        # return value rather than raised out of pytest.main() (#993).
-        ret = pytest.main([str(pytester.path)], plugins=["invalid.module"])
-        assert ret == ExitCode.USAGE_ERROR
+        with pytest.raises(ImportError) as excinfo:
+            pytest.main([str(pytester.path)], plugins=["invalid.module"])
+        assert "invalid" in str(excinfo.value)
 
         p = pytester.path.joinpath("test_test_plugins_given_as_strings.py")
-        p.write_text("def test_foo(): pass", encoding="utf-8")
+        p.write_text("def test_foo(): pass")
         mod = types.ModuleType("myplugin")
         monkeypatch.setitem(sys.modules, "myplugin", mod)
         assert pytest.main(args=[str(pytester.path)], plugins=["myplugin"]) == 0
@@ -548,32 +499,6 @@ class TestGeneralUsage:
         )
         res = pytester.runpytest(p)
         res.assert_outcomes(passed=3)
-
-    # Warning ignore because of:
-    # https://github.com/python/cpython/issues/85308
-    # Can be removed once Python<3.12 support is dropped.
-    @pytest.mark.filterwarnings("ignore:'encoding' argument not specified")
-    def test_command_line_args_from_file(
-        self, pytester: Pytester, tmp_path: Path
-    ) -> None:
-        pytester.makepyfile(
-            test_file="""
-            import pytest
-
-            class TestClass:
-                @pytest.mark.parametrize("a", ["x","y"])
-                def test_func(self, a):
-                    pass
-            """
-        )
-        tests = [
-            "test_file.py::TestClass::test_func[x]",
-            "test_file.py::TestClass::test_func[y]",
-            "-q",
-        ]
-        args_file = pytester.maketxtfile(tests="\n".join(tests))
-        result = pytester.runpytest(f"@{args_file}")
-        result.assert_outcomes(failed=0, passed=2)
 
 
 class TestInvocationVariants:
@@ -646,9 +571,10 @@ class TestInvocationVariants:
         ):
             pytest.main("-h")  # type: ignore[arg-type]
 
-    def test_invoke_with_path(self, pytester: Pytester) -> None:
+    def test_invoke_with_path(self, pytester: Pytester, capsys) -> None:
         retcode = pytest.main([str(pytester.path)])
         assert retcode == ExitCode.NO_TESTS_COLLECTED
+        out, err = capsys.readouterr()
 
     def test_invoke_plugin_api(self, capsys) -> None:
         class MyPlugin:
@@ -656,13 +582,13 @@ class TestInvocationVariants:
                 parser.addoption("--myopt")
 
         pytest.main(["-h"], plugins=[MyPlugin()])
-        out, _err = capsys.readouterr()
+        out, err = capsys.readouterr()
         assert "--myopt" in out
 
     def test_pyargs_importerror(self, pytester: Pytester, monkeypatch) -> None:
         monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", False)
         path = pytester.mkpydir("tpkg")
-        path.joinpath("test_hello.py").write_text("raise ImportError", encoding="utf-8")
+        path.joinpath("test_hello.py").write_text("raise ImportError")
 
         result = pytester.runpytest("--pyargs", "tpkg.test_hello", syspathinsert=True)
         assert result.ret != 0
@@ -672,10 +598,10 @@ class TestInvocationVariants:
     def test_pyargs_only_imported_once(self, pytester: Pytester) -> None:
         pkg = pytester.mkpydir("foo")
         pkg.joinpath("test_foo.py").write_text(
-            "print('hello from test_foo')\ndef test(): pass", encoding="utf-8"
+            "print('hello from test_foo')\ndef test(): pass"
         )
         pkg.joinpath("conftest.py").write_text(
-            "def pytest_configure(config): print('configuring')", encoding="utf-8"
+            "def pytest_configure(config): print('configuring')"
         )
 
         result = pytester.runpytest(
@@ -688,7 +614,7 @@ class TestInvocationVariants:
 
     def test_pyargs_filename_looks_like_module(self, pytester: Pytester) -> None:
         pytester.path.joinpath("conftest.py").touch()
-        pytester.path.joinpath("t.py").write_text("def test(): pass", encoding="utf-8")
+        pytester.path.joinpath("t.py").write_text("def test(): pass")
         result = pytester.runpytest("--pyargs", "t.py")
         assert result.ret == ExitCode.OK
 
@@ -697,12 +623,8 @@ class TestInvocationVariants:
 
         monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", False)
         path = pytester.mkpydir("tpkg")
-        path.joinpath("test_hello.py").write_text(
-            "def test_hello(): pass", encoding="utf-8"
-        )
-        path.joinpath("test_world.py").write_text(
-            "def test_world(): pass", encoding="utf-8"
-        )
+        path.joinpath("test_hello.py").write_text("def test_hello(): pass")
+        path.joinpath("test_world.py").write_text("def test_world(): pass")
         result = pytester.runpytest("--pyargs", "tpkg")
         assert result.ret == 0
         result.stdout.fnmatch_lines(["*2 passed*"])
@@ -725,14 +647,10 @@ class TestInvocationVariants:
         assert result.ret != 0
         result.stderr.fnmatch_lines(["*not*found*test_missing*"])
 
-    @pytest.mark.skipif(
-        int(setuptools.__version__.split(".")[0]) >= 80,
-        reason="modern setuptools removing pkg_resources",
-    )
-    def test_cmdline_python_legacy_namespace_package(
+    def test_cmdline_python_namespace_package(
         self, pytester: Pytester, monkeypatch
     ) -> None:
-        """Test --pyargs option with legacy namespace packages (#1567).
+        """Test --pyargs option with namespace packages (#1567).
 
         Ref: https://packaging.python.org/guides/packaging-namespace-packages/
         """
@@ -745,15 +663,13 @@ class TestInvocationVariants:
             ns = d.joinpath("ns_pkg")
             ns.mkdir()
             ns.joinpath("__init__.py").write_text(
-                "__import__('pkg_resources').declare_namespace(__name__)",
-                encoding="utf-8",
+                "__import__('pkg_resources').declare_namespace(__name__)"
             )
             lib = ns.joinpath(dirname)
             lib.mkdir()
             lib.joinpath("__init__.py").touch()
             lib.joinpath(f"test_{dirname}.py").write_text(
-                f"def test_{dirname}(): pass\ndef test_other():pass",
-                encoding="utf-8",
+                f"def test_{dirname}(): pass\ndef test_other():pass"
             )
 
         # The structure of the test directory is now:
@@ -778,18 +694,7 @@ class TestInvocationVariants:
 
         # mixed module and filenames:
         monkeypatch.chdir("world")
-
-        # pgk_resources.declare_namespace has been deprecated in favor of implicit namespace packages.
-        # pgk_resources has been deprecated entirely.
-        # While we could change the test to use implicit namespace packages, seems better
-        # to still ensure the old declaration via declare_namespace still works.
-        ignore_w = (
-            r"-Wignore:Deprecated call to `pkg_resources.declare_namespace",
-            r"-Wignore:pkg_resources is deprecated",
-        )
-        result = pytester.runpytest(
-            "--pyargs", "-v", "ns_pkg.hello", "ns_pkg/world", *ignore_w
-        )
+        result = pytester.runpytest("--pyargs", "-v", "ns_pkg.hello", "ns_pkg/world")
         assert result.ret == 0
         result.stdout.fnmatch_lines(
             [
@@ -839,10 +744,10 @@ class TestInvocationVariants:
         lib.mkdir()
         lib.joinpath("__init__.py").touch()
         lib.joinpath("test_bar.py").write_text(
-            "def test_bar(): pass\ndef test_other(a_fixture):pass", encoding="utf-8"
+            "def test_bar(): pass\ndef test_other(a_fixture):pass"
         )
         lib.joinpath("conftest.py").write_text(
-            "import pytest\n@pytest.fixture\ndef a_fixture():pass", encoding="utf-8"
+            "import pytest\n@pytest.fixture\ndef a_fixture():pass"
         )
 
         d_local = pytester.mkdir("symlink_root")
@@ -967,6 +872,7 @@ class TestDurations:
         )
 
     def test_calls_show_2(self, pytester: Pytester, mock_timing) -> None:
+
         pytester.makepyfile(self.source)
         result = pytester.runpytest_inprocess("--durations=2")
         assert result.ret == 0
@@ -978,43 +884,28 @@ class TestDurations:
         pytester.makepyfile(self.source)
         result = pytester.runpytest_inprocess("--durations=0")
         assert result.ret == 0
-        TestDurations.check_tests_in_output(result.stdout.lines, 2, 3)
+
+        tested = "3"
+        for x in tested:
+            for y in ("call",):  # 'setup', 'call', 'teardown':
+                for line in result.stdout.lines:
+                    if ("test_%s" % x) in line and y in line:
+                        break
+                else:
+                    raise AssertionError(f"not found {x} {y}")
 
     def test_calls_showall_verbose(self, pytester: Pytester, mock_timing) -> None:
         pytester.makepyfile(self.source)
         result = pytester.runpytest_inprocess("--durations=0", "-vv")
         assert result.ret == 0
-        TestDurations.check_tests_in_output(result.stdout.lines, 1, 2, 3)
 
-    def test_calls_showall_durationsmin(self, pytester: Pytester, mock_timing) -> None:
-        pytester.makepyfile(self.source)
-        result = pytester.runpytest_inprocess("--durations=0", "--durations-min=0.015")
-        assert result.ret == 0
-        TestDurations.check_tests_in_output(result.stdout.lines, 3)
-
-    def test_calls_showall_durationsmin_verbose(
-        self, pytester: Pytester, mock_timing
-    ) -> None:
-        pytester.makepyfile(self.source)
-        result = pytester.runpytest_inprocess(
-            "--durations=0", "--durations-min=0.015", "-vv"
-        )
-        assert result.ret == 0
-        TestDurations.check_tests_in_output(result.stdout.lines, 3)
-
-    @staticmethod
-    def check_tests_in_output(
-        lines: Sequence[str], *expected_test_numbers: int, number_of_tests: int = 3
-    ) -> None:
-        found_test_numbers = {
-            test_number
-            for test_number in range(1, number_of_tests + 1)
-            if any(
-                line.endswith(f"test_{test_number}") and " call " in line
-                for line in lines
-            )
-        }
-        assert found_test_numbers == set(expected_test_numbers)
+        for x in "123":
+            for y in ("call",):  # 'setup', 'call', 'teardown':
+                for line in result.stdout.lines:
+                    if ("test_%s" % x) in line and y in line:
+                        break
+                else:
+                    raise AssertionError(f"not found {x} {y}")
 
     def test_with_deselected(self, pytester: Pytester, mock_timing) -> None:
         pytester.makepyfile(self.source)
@@ -1090,138 +981,6 @@ def test_zipimport_hook(pytester: Pytester) -> None:
     result.stdout.no_fnmatch_line("*INTERNALERROR>*")
 
 
-class TestStartupPluginImportErrors:
-    """Exit codes for plugins which fail to load at startup (#993).
-
-    A plugin which cannot be found means pytest was pointed at something which
-    is not there, which is a usage error; a plugin which is found but blows up
-    while importing is a defect in the plugin, reported as an internal error.
-    """
-
-    @pytest.fixture
-    def broken_plugin(self, pytester: Pytester) -> Pytester:
-        pytester.syspathinsert()
-        pytester.makepyfile(myplugin="raise ValueError('plugin is broken')")
-        pytester.makepyfile("def test_foo(): pass")
-        return pytester
-
-    @pytest.fixture
-    def missing_plugin(self, pytester: Pytester) -> Pytester:
-        pytester.syspathinsert()
-        pytester.makepyfile("def test_foo(): pass")
-        return pytester
-
-    def test_missing_via_cmdline(self, missing_plugin: Pytester) -> None:
-        result = missing_plugin.runpytest("-p", "nosuchplugin")
-        assert result.ret == ExitCode.USAGE_ERROR
-        result.stderr.fnmatch_lines(['*Error importing plugin "nosuchplugin"*'])
-
-    def test_missing_via_conftest(self, missing_plugin: Pytester) -> None:
-        missing_plugin.makeconftest("pytest_plugins = ['nosuchplugin']")
-        result = missing_plugin.runpytest()
-        assert result.ret == ExitCode.USAGE_ERROR
-
-    def test_missing_via_env(
-        self, missing_plugin: Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("PYTEST_PLUGINS", "nosuchplugin")
-        result = missing_plugin.runpytest()
-        assert result.ret == ExitCode.USAGE_ERROR
-
-    def test_broken_via_cmdline(self, broken_plugin: Pytester) -> None:
-        result = broken_plugin.runpytest("-p", "myplugin")
-        assert result.ret == ExitCode.INTERNAL_ERROR
-        result.stderr.fnmatch_lines(
-            [
-                'Error while loading plugin "myplugin".',
-                "*myplugin.py:1: in <module>*",
-                "E*ValueError: plugin is broken",
-            ]
-        )
-
-    def test_broken_via_conftest(self, broken_plugin: Pytester) -> None:
-        broken_plugin.makeconftest("pytest_plugins = ['myplugin']")
-        result = broken_plugin.runpytest()
-        assert result.ret == ExitCode.INTERNAL_ERROR
-
-    def test_broken_via_env(
-        self, broken_plugin: Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("PYTEST_PLUGINS", "myplugin")
-        result = broken_plugin.runpytest()
-        assert result.ret == ExitCode.INTERNAL_ERROR
-
-    def test_usage_error_passes_through(self, pytester: Pytester) -> None:
-        """A plugin raising UsageError at import keeps its usage-error semantics."""
-        pytester.syspathinsert()
-        pytester.makepyfile(
-            myplugin="import pytest\nraise pytest.UsageError('config trouble')"
-        )
-        result = pytester.runpytest("-p", "myplugin")
-        assert result.ret == ExitCode.USAGE_ERROR
-        result.stderr.fnmatch_lines(["ERROR: config trouble*"])
-
-    def test_broken_via_entry_point(
-        self, pytester: Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
-
-        class DummyEntryPoint:
-            name = "myplugin"
-            group = "pytest11"
-
-            def load(self):
-                raise ValueError("plugin is broken")
-
-        class Distribution:
-            version = "1.0"
-            files = ("foo.txt",)
-            metadata = {"name": "foo"}
-            entry_points = (DummyEntryPoint(),)
-
-        monkeypatch.setattr(
-            importlib.metadata, "distributions", lambda: (Distribution(),)
-        )
-        pytester.makepyfile("def test_foo(): pass")
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.INTERNAL_ERROR
-
-    def test_import_error_without_args(self, pytester: Pytester) -> None:
-        """A bare ``raise ImportError`` used to crash with an IndexError (#993)."""
-        pytester.syspathinsert()
-        pytester.makepyfile(myplugin="raise ImportError")
-        pytester.makepyfile("def test_foo(): pass")
-        result = pytester.runpytest("-p", "myplugin")
-        assert result.ret == ExitCode.INTERNAL_ERROR
-        result.stderr.no_fnmatch_line("*IndexError*")
-        result.stderr.fnmatch_lines(['Error while loading plugin "myplugin".'])
-
-    def test_missing_dependency_is_not_a_usage_error(self, pytester: Pytester) -> None:
-        """The plugin was found; one of *its* imports is unsatisfied (#993)."""
-        pytester.syspathinsert()
-        pytester.makepyfile(myplugin="import nosuchdependency")
-        pytester.makepyfile("def test_foo(): pass")
-        result = pytester.runpytest("-p", "myplugin")
-        assert result.ret == ExitCode.INTERNAL_ERROR
-
-    def test_missing_submodule_of_existing_package(self, pytester: Pytester) -> None:
-        """The package exists but the requested plugin module within it does not."""
-        pytester.syspathinsert()
-        pytester.mkpydir("mypkg")
-        pytester.makepyfile("def test_foo(): pass")
-        result = pytester.runpytest("-p", "mypkg.nosuchmodule")
-        assert result.ret == ExitCode.USAGE_ERROR
-
-    def test_conftest_import_failure_stays_a_usage_error(
-        self, pytester: Pytester
-    ) -> None:
-        """conftest.py is not a plugin; it keeps reporting a usage error (#993)."""
-        pytester.makeconftest("raise ValueError('conftest is broken')")
-        pytester.makepyfile("def test_foo(): pass")
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.USAGE_ERROR
-
-
 def test_import_plugin_unicode_name(pytester: Pytester) -> None:
     pytester.makepyfile(myplugin="")
     pytester.makepyfile("def test(): pass")
@@ -1278,14 +1037,14 @@ def test_fixture_values_leak(pytester: Pytester) -> None:
     """
     pytester.makepyfile(
         """
-        import dataclasses
+        import attr
         import gc
         import pytest
         import weakref
 
-        @dataclasses.dataclass
-        class SomeObj:
-            name: str
+        @attr.s
+        class SomeObj(object):
+            name = attr.ib()
 
         fix_of_test1_ref = None
         session_ref = None
@@ -1390,7 +1149,8 @@ def test_usage_error_code(pytester: Pytester) -> None:
     assert result.ret == ExitCode.USAGE_ERROR
 
 
-def test_error_on_async_function(pytester: Pytester) -> None:
+@pytest.mark.filterwarnings("default::pytest.PytestUnhandledCoroutineWarning")
+def test_warn_on_async_function(pytester: Pytester) -> None:
     # In the below we .close() the coroutine only to avoid
     # "RuntimeWarning: coroutine 'test_2' was never awaited"
     # which messes with other tests.
@@ -1409,16 +1169,21 @@ def test_error_on_async_function(pytester: Pytester) -> None:
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(
         [
+            "test_async.py::test_1",
+            "test_async.py::test_2",
+            "test_async.py::test_3",
             "*async def functions are not natively supported*",
-            "*test_async.py::test_1*",
-            "*test_async.py::test_2*",
-            "*test_async.py::test_3*",
+            "*3 skipped, 3 warnings in*",
         ]
     )
-    result.assert_outcomes(failed=3)
+    # ensure our warning message appears only once
+    assert (
+        result.stdout.str().count("async def functions are not natively supported") == 1
+    )
 
 
-def test_error_on_async_gen_function(pytester: Pytester) -> None:
+@pytest.mark.filterwarnings("default::pytest.PytestUnhandledCoroutineWarning")
+def test_warn_on_async_gen_function(pytester: Pytester) -> None:
     pytester.makepyfile(
         test_async="""
         async def test_1():
@@ -1432,92 +1197,16 @@ def test_error_on_async_gen_function(pytester: Pytester) -> None:
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(
         [
+            "test_async.py::test_1",
+            "test_async.py::test_2",
+            "test_async.py::test_3",
             "*async def functions are not natively supported*",
-            "*test_async.py::test_1*",
-            "*test_async.py::test_2*",
-            "*test_async.py::test_3*",
+            "*3 skipped, 3 warnings in*",
         ]
     )
-    result.assert_outcomes(failed=3)
-
-
-def test_error_on_sync_test_async_fixture(pytester: Pytester) -> None:
-    pytester.makepyfile(
-        test_sync="""
-            import pytest
-
-            @pytest.fixture
-            async def async_fixture():
-                ...
-
-            def test_foo(async_fixture):
-                # suppress unawaited coroutine warning
-                try:
-                    async_fixture.send(None)
-                except StopIteration:
-                    pass
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(errors=1)
-    result.stdout.fnmatch_lines(
-        [
-            "'test_foo' requested an async fixture 'async_fixture', with no plugin or hook that handled it. "
-            "This is an error, as pytest does not natively support it."
-        ]
-    )
-
-
-def test_error_on_sync_test_async_fixture_gen(pytester: Pytester) -> None:
-    pytester.makepyfile(
-        test_sync="""
-            import pytest
-
-            @pytest.fixture
-            async def async_fixture():
-                yield
-
-            def test_foo(async_fixture):
-                # async gens don't emit unawaited-coroutine
-                ...
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(errors=1)
-    result.stdout.fnmatch_lines(
-        [
-            "'test_foo' requested an async fixture 'async_fixture', with no plugin or hook that handled it. "
-            "This is an error, as pytest does not natively support it."
-        ]
-    )
-
-
-def test_error_on_sync_test_async_autouse_fixture(pytester: Pytester) -> None:
-    pytester.makepyfile(
-        test_sync="""
-            import pytest
-
-            @pytest.fixture(autouse=True)
-            async def async_fixture():
-                ...
-
-            # We explicitly request the fixture to be able to
-            # suppress the RuntimeWarning for unawaited coroutine.
-            def test_foo(async_fixture):
-                try:
-                    async_fixture.send(None)
-                except StopIteration:
-                    pass
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(errors=1)
-    result.stdout.fnmatch_lines(
-        [
-            "'test_foo' requested an async fixture 'async_fixture' with autouse=True, "
-            "with no plugin or hook that handled it. "
-            "This is an error, as pytest does not natively support it."
-        ]
+    # ensure our warning message appears only once
+    assert (
+        result.stdout.str().count("async def functions are not natively supported") == 1
     )
 
 
@@ -1578,7 +1267,8 @@ def test_tee_stdio_captures_and_live_prints(pytester: Pytester) -> None:
     result.stderr.fnmatch_lines(["*@this is stderr@*"])
 
     # now ensure the output is in the junitxml
-    fullXml = pytester.path.joinpath("output.xml").read_text(encoding="utf-8")
+    with open(pytester.path.joinpath("output.xml")) as f:
+        fullXml = f.read()
     assert "@this is stdout@\n" in fullXml
     assert "@this is stderr@\n" in fullXml
 
@@ -1604,166 +1294,12 @@ def test_no_brokenpipeerror_message(pytester: Pytester) -> None:
     popen.stderr.close()
 
 
-@pytest.mark.filterwarnings("default")
-def test_function_return_non_none_warning(pytester: Pytester) -> None:
-    pytester.makepyfile(
+def test_function_return_non_none_warning(testdir) -> None:
+    testdir.makepyfile(
         """
         def test_stuff():
             return "something"
     """
     )
-    res = pytester.runpytest()
+    res = testdir.runpytest()
     res.stdout.fnmatch_lines(["*Did you mean to use `assert` instead of `return`?*"])
-
-
-def test_doctest_and_normal_imports_with_importlib(pytester: Pytester) -> None:
-    """
-    Regression test for #10811: previously import_path with ImportMode.importlib would
-    not return a module if already in sys.modules, resulting in modules being imported
-    multiple times, which causes problems with modules that have import side effects.
-    """
-    # Uses the exact reproducer form #10811, given it is very minimal
-    # and illustrates the problem well.
-    pytester.makepyfile(
-        **{
-            "pmxbot/commands.py": "from . import logging",
-            "pmxbot/logging.py": "",
-            "tests/__init__.py": "",
-            "tests/test_commands.py": """
-                import importlib
-                from pmxbot import logging
-
-                class TestCommands:
-                    def test_boo(self):
-                        assert importlib.import_module('pmxbot.logging') is logging
-                """,
-        }
-    )
-    pytester.makeini(
-        """
-        [pytest]
-        addopts=
-            --doctest-modules
-            --import-mode importlib
-        """
-    )
-    result = pytester.runpytest_subprocess()
-    result.stdout.fnmatch_lines("*1 passed*")
-
-
-@pytest.mark.skip(reason="Test is not isolated")
-def test_issue_9765(pytester: Pytester) -> None:
-    """Reproducer for issue #9765 on Windows
-
-    https://github.com/pytest-dev/pytest/issues/9765
-    """
-    pytester.makepyprojecttoml(
-        """
-        [tool.pytest.ini_options]
-        addopts = "-p my_package.plugin.my_plugin"
-        """
-    )
-    pytester.makepyfile(
-        **{
-            "setup.py": (
-                """
-                from setuptools import setup
-
-                if __name__ == '__main__':
-                    setup(name='my_package', packages=['my_package', 'my_package.plugin'])
-                """
-            ),
-            "my_package/__init__.py": "",
-            "my_package/conftest.py": "",
-            "my_package/test_foo.py": "def test(): pass",
-            "my_package/plugin/__init__.py": "",
-            "my_package/plugin/my_plugin.py": (
-                """
-                import pytest
-
-                def pytest_configure(config):
-
-                    class SimplePlugin:
-                        @pytest.fixture(params=[1, 2, 3])
-                        def my_fixture(self, request):
-                            yield request.param
-
-                    config.pluginmanager.register(SimplePlugin())
-                """
-            ),
-        }
-    )
-
-    subprocess.run(
-        [sys.executable, "-Im", "pip", "install", "-e", "."],
-        check=True,
-    )
-    try:
-        # We are using subprocess.run rather than pytester.run on purpose.
-        # pytester.run is adding the current directory to PYTHONPATH which avoids
-        # the bug. We also use pytest rather than python -m pytest for the same
-        # PYTHONPATH reason.
-        subprocess.run(
-            ["pytest", "my_package"],
-            capture_output=True,
-            check=True,
-            encoding="utf-8",
-            text=True,
-        )
-    except subprocess.CalledProcessError as exc:
-        raise AssertionError(
-            f"pytest command failed:\n{exc.stdout=!s}\n{exc.stderr=!s}"
-        ) from exc
-
-
-def test_no_terminal_plugin(pytester: Pytester) -> None:
-    """Smoke test to ensure pytest can execute without the terminal plugin (#9422)."""
-    pytester.makepyfile("def test(): assert 1 == 2")
-    result = pytester.runpytest("-pno:terminal", "-s")
-    assert result.ret == ExitCode.TESTS_FAILED
-
-
-def test_stop_iteration_from_collect(pytester: Pytester) -> None:
-    pytester.makepyfile(test_it="raise StopIteration('hello')")
-    result = pytester.runpytest()
-    assert result.ret == ExitCode.INTERRUPTED
-    result.assert_outcomes(failed=0, passed=0, errors=1)
-    result.stdout.fnmatch_lines(
-        [
-            "=* short test summary info =*",
-            "ERROR test_it.py - StopIteration: hello",
-            "!* Interrupted: 1 error during collection !*",
-            "=* 1 error in * =*",
-        ]
-    )
-
-
-def test_stop_iteration_runtest_protocol(pytester: Pytester) -> None:
-    pytester.makepyfile(
-        test_it="""
-        import pytest
-        @pytest.fixture
-        def fail_setup():
-            raise StopIteration(1)
-        def test_fail_setup(fail_setup):
-            pass
-        def test_fail_teardown(request):
-            def stop_iteration():
-                raise StopIteration(2)
-            request.addfinalizer(stop_iteration)
-        def test_fail_call():
-            raise StopIteration(3)
-        """
-    )
-    result = pytester.runpytest()
-    assert result.ret == ExitCode.TESTS_FAILED
-    result.assert_outcomes(failed=1, passed=1, errors=2)
-    result.stdout.fnmatch_lines(
-        [
-            "=* short test summary info =*",
-            "FAILED test_it.py::test_fail_call - StopIteration: 3",
-            "ERROR test_it.py::test_fail_setup - StopIteration: 1",
-            "ERROR test_it.py::test_fail_teardown - StopIteration: 2",
-            "=* 1 failed, 1 passed, 2 errors in * =*",
-        ]
-    )

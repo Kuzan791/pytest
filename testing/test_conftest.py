@@ -1,20 +1,20 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-from collections.abc import Generator
-from collections.abc import Sequence
+import argparse
 import os
-from pathlib import Path
 import textwrap
+from pathlib import Path
 from typing import cast
+from typing import Dict
+from typing import Generator
+from typing import List
+from typing import Optional
 
+import pytest
 from _pytest.config import ExitCode
 from _pytest.config import PytestPluginManager
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pathlib import symlink_or_skip
 from _pytest.pytester import Pytester
 from _pytest.tmpdir import TempPathFactory
-import pytest
 
 
 def ConftestWithSetinitial(path) -> PytestPluginManager:
@@ -24,35 +24,30 @@ def ConftestWithSetinitial(path) -> PytestPluginManager:
 
 
 def conftest_setinitial(
-    conftest: PytestPluginManager,
-    args: Sequence[str | Path],
-    confcutdir: Path | None = None,
+    conftest: PytestPluginManager, args, confcutdir: Optional["os.PathLike[str]"] = None
 ) -> None:
-    conftest._set_initial_conftests(
-        args=args,
-        pyargs=False,
-        noconftest=False,
-        rootpath=Path(args[0]),
-        confcutdir=confcutdir,
-        invocation_dir=Path.cwd(),
-        importmode="prepend",
-        consider_namespace_packages=False,
-    )
+    class Namespace:
+        def __init__(self) -> None:
+            self.file_or_dir = args
+            self.confcutdir = os.fspath(confcutdir) if confcutdir is not None else None
+            self.noconftest = False
+            self.pyargs = False
+            self.importmode = "prepend"
+
+    namespace = cast(argparse.Namespace, Namespace())
+    conftest._set_initial_conftests(namespace, rootpath=Path(args[0]))
 
 
 @pytest.mark.usefixtures("_sys_snapshot")
 class TestConftestValueAccessGlobal:
     @pytest.fixture(scope="module", params=["global", "inpackage"])
-    @staticmethod
-    def basedir(request, tmp_path_factory: TempPathFactory) -> Generator[Path]:
+    def basedir(
+        self, request, tmp_path_factory: TempPathFactory
+    ) -> Generator[Path, None, None]:
         tmp_path = tmp_path_factory.mktemp("basedir", numbered=True)
         tmp_path.joinpath("adir/b").mkdir(parents=True)
-        tmp_path.joinpath("adir/conftest.py").write_text(
-            "a=1 ; Directory = 3", encoding="utf-8"
-        )
-        tmp_path.joinpath("adir/b/conftest.py").write_text(
-            "b=2 ; a = 1.5", encoding="utf-8"
-        )
+        tmp_path.joinpath("adir/conftest.py").write_text("a=1 ; Directory = 3")
+        tmp_path.joinpath("adir/b/conftest.py").write_text("b=2 ; a = 1.5")
         if request.param == "inpackage":
             tmp_path.joinpath("adir/__init__.py").touch()
             tmp_path.joinpath("adir/b/__init__.py").touch()
@@ -62,67 +57,62 @@ class TestConftestValueAccessGlobal:
     def test_basic_init(self, basedir: Path) -> None:
         conftest = PytestPluginManager()
         p = basedir / "adir"
-        conftest._loadconftestmodules(
-            p, importmode="prepend", rootpath=basedir, consider_namespace_packages=False
+        assert (
+            conftest._rget_with_confmod("a", p, importmode="prepend", rootpath=basedir)[
+                1
+            ]
+            == 1
         )
-        assert conftest._rget_with_confmod("a", p)[1] == 1
 
-    def test_immediate_initialization_and_incremental_are_the_same(
+    def test_immediate_initialiation_and_incremental_are_the_same(
         self, basedir: Path
     ) -> None:
         conftest = PytestPluginManager()
         assert not len(conftest._dirpath2confmods)
-        conftest._loadconftestmodules(
-            basedir,
-            importmode="prepend",
-            rootpath=basedir,
-            consider_namespace_packages=False,
+        conftest._getconftestmodules(
+            basedir, importmode="prepend", rootpath=Path(basedir)
         )
         snap1 = len(conftest._dirpath2confmods)
         assert snap1 == 1
-        conftest._loadconftestmodules(
-            basedir / "adir",
-            importmode="prepend",
-            rootpath=basedir,
-            consider_namespace_packages=False,
+        conftest._getconftestmodules(
+            basedir / "adir", importmode="prepend", rootpath=basedir
         )
         assert len(conftest._dirpath2confmods) == snap1 + 1
-        conftest._loadconftestmodules(
-            basedir / "b",
-            importmode="prepend",
-            rootpath=basedir,
-            consider_namespace_packages=False,
+        conftest._getconftestmodules(
+            basedir / "b", importmode="prepend", rootpath=basedir
         )
         assert len(conftest._dirpath2confmods) == snap1 + 2
 
     def test_value_access_not_existing(self, basedir: Path) -> None:
         conftest = ConftestWithSetinitial(basedir)
         with pytest.raises(KeyError):
-            conftest._rget_with_confmod("a", basedir)
+            conftest._rget_with_confmod(
+                "a", basedir, importmode="prepend", rootpath=Path(basedir)
+            )
 
     def test_value_access_by_path(self, basedir: Path) -> None:
         conftest = ConftestWithSetinitial(basedir)
         adir = basedir / "adir"
-        conftest._loadconftestmodules(
-            adir,
-            importmode="prepend",
-            rootpath=basedir,
-            consider_namespace_packages=False,
+        assert (
+            conftest._rget_with_confmod(
+                "a", adir, importmode="prepend", rootpath=basedir
+            )[1]
+            == 1
         )
-        assert conftest._rget_with_confmod("a", adir)[1] == 1
-        conftest._loadconftestmodules(
-            adir / "b",
-            importmode="prepend",
-            rootpath=basedir,
-            consider_namespace_packages=False,
+        assert (
+            conftest._rget_with_confmod(
+                "a", adir / "b", importmode="prepend", rootpath=basedir
+            )[1]
+            == 1.5
         )
-        assert conftest._rget_with_confmod("a", adir / "b")[1] == 1.5
 
     def test_value_access_with_confmod(self, basedir: Path) -> None:
         startdir = basedir / "adir" / "b"
         startdir.joinpath("xx").mkdir()
         conftest = ConftestWithSetinitial(startdir)
-        mod, value = conftest._rget_with_confmod("a", startdir)
+        mod, value = conftest._rget_with_confmod(
+            "a", startdir, importmode="prepend", rootpath=Path(basedir)
+        )
         assert value == 1.5
         assert mod.__file__ is not None
         path = Path(mod.__file__)
@@ -132,12 +122,8 @@ class TestConftestValueAccessGlobal:
 
 def test_conftest_in_nonpkg_with_init(tmp_path: Path, _sys_snapshot) -> None:
     tmp_path.joinpath("adir-1.0/b").mkdir(parents=True)
-    tmp_path.joinpath("adir-1.0/conftest.py").write_text(
-        "a=1 ; Directory = 3", encoding="utf-8"
-    )
-    tmp_path.joinpath("adir-1.0/b/conftest.py").write_text(
-        "b=2 ; a = 1.5", encoding="utf-8"
-    )
+    tmp_path.joinpath("adir-1.0/conftest.py").write_text("a=1 ; Directory = 3")
+    tmp_path.joinpath("adir-1.0/b/conftest.py").write_text("b=2 ; a = 1.5")
     tmp_path.joinpath("adir-1.0/b/__init__.py").touch()
     tmp_path.joinpath("adir-1.0/__init__.py").touch()
     ConftestWithSetinitial(tmp_path.joinpath("adir-1.0", "b"))
@@ -148,12 +134,14 @@ def test_doubledash_considered(pytester: Pytester) -> None:
     conf.joinpath("conftest.py").touch()
     conftest = PytestPluginManager()
     conftest_setinitial(conftest, [conf.name, conf.name])
-    values = conftest._getconftestmodules(conf)
+    values = conftest._getconftestmodules(
+        conf, importmode="prepend", rootpath=pytester.path
+    )
     assert len(values) == 1
 
 
 def test_issue151_load_all_conftests(pytester: Pytester) -> None:
-    names = ["code", "proj", "src"]
+    names = "code proj src".split()
     for name in names:
         p = pytester.mkdir(name)
         p.joinpath("conftest.py").touch()
@@ -171,25 +159,15 @@ def test_conftest_global_import(pytester: Pytester) -> None:
         import pytest
         from _pytest.config import PytestPluginManager
         conf = PytestPluginManager()
-        mod = conf._importconftest(
-            Path("conftest.py"),
-            importmode="prepend",
-            rootpath=Path.cwd(),
-            consider_namespace_packages=False,
-        )
+        mod = conf._importconftest(Path("conftest.py"), importmode="prepend", rootpath=Path.cwd())
         assert mod.x == 3
         import conftest
         assert conftest is mod, (conftest, mod)
         sub = Path("sub")
         sub.mkdir()
         subconf = sub / "conftest.py"
-        subconf.write_text("y=4", encoding="utf-8")
-        mod2 = conf._importconftest(
-            subconf,
-            importmode="prepend",
-            rootpath=Path.cwd(),
-            consider_namespace_packages=False,
-        )
+        subconf.write_text("y=4")
+        mod2 = conf._importconftest(subconf, importmode="prepend", rootpath=Path.cwd())
         assert mod != mod2
         assert mod2.y == 4
         import conftest
@@ -205,35 +183,26 @@ def test_conftestcutdir(pytester: Pytester) -> None:
     p = pytester.mkdir("x")
     conftest = PytestPluginManager()
     conftest_setinitial(conftest, [pytester.path], confcutdir=p)
-    conftest._loadconftestmodules(
-        p,
-        importmode="prepend",
-        rootpath=pytester.path,
-        consider_namespace_packages=False,
+    values = conftest._getconftestmodules(
+        p, importmode="prepend", rootpath=pytester.path
     )
-    values = conftest._getconftestmodules(p)
     assert len(values) == 0
-    conftest._loadconftestmodules(
-        conf.parent,
-        importmode="prepend",
-        rootpath=pytester.path,
-        consider_namespace_packages=False,
+    values = conftest._getconftestmodules(
+        conf.parent, importmode="prepend", rootpath=pytester.path
     )
-    values = conftest._getconftestmodules(conf.parent)
     assert len(values) == 0
     assert not conftest.has_plugin(str(conf))
     # but we can still import a conftest directly
-    conftest._importconftest(
-        conf,
-        importmode="prepend",
-        rootpath=pytester.path,
-        consider_namespace_packages=False,
+    conftest._importconftest(conf, importmode="prepend", rootpath=pytester.path)
+    values = conftest._getconftestmodules(
+        conf.parent, importmode="prepend", rootpath=pytester.path
     )
-    values = conftest._getconftestmodules(conf.parent)
     assert values[0].__file__ is not None
     assert values[0].__file__.startswith(str(conf))
     # and all sub paths get updated properly
-    values = conftest._getconftestmodules(p)
+    values = conftest._getconftestmodules(
+        p, importmode="prepend", rootpath=pytester.path
+    )
     assert len(values) == 1
     assert values[0].__file__ is not None
     assert values[0].__file__.startswith(str(conf))
@@ -243,13 +212,15 @@ def test_conftestcutdir_inplace_considered(pytester: Pytester) -> None:
     conf = pytester.makeconftest("")
     conftest = PytestPluginManager()
     conftest_setinitial(conftest, [conf.parent], confcutdir=conf.parent)
-    values = conftest._getconftestmodules(conf.parent)
+    values = conftest._getconftestmodules(
+        conf.parent, importmode="prepend", rootpath=pytester.path
+    )
     assert len(values) == 1
     assert values[0].__file__ is not None
     assert values[0].__file__.startswith(str(conf))
 
 
-@pytest.mark.parametrize("name", ["test", "tests", "whatever", ".dotdir"])
+@pytest.mark.parametrize("name", "test tests whatever .dotdir".split())
 def test_setinitial_conftest_subdirs(pytester: Pytester, name: str) -> None:
     sub = pytester.mkdir(name)
     subconftest = sub.joinpath("conftest.py")
@@ -274,10 +245,9 @@ def test_conftest_confcutdir(pytester: Pytester) -> None:
             def pytest_addoption(parser):
                 parser.addoption("--xyz", action="store_true")
             """
-        ),
-        encoding="utf-8",
+        )
     )
-    result = pytester.runpytest("-h", f"--confcutdir={x}", x)
+    result = pytester.runpytest("-h", "--confcutdir=%s" % x, x)
     result.stdout.fnmatch_lines(["*--xyz*"])
     result.stdout.no_fnmatch_line("*warning: could not load initial*")
 
@@ -303,12 +273,9 @@ def test_installed_conftest_is_picked_up(pytester: Pytester, tmp_path: Path) -> 
             @pytest.fixture
             def fix(): return None
             """
-        ),
-        encoding="utf-8",
+        )
     )
-    tmp_path.joinpath("foo", "test_it.py").write_text(
-        "def test_it(fix): pass", encoding="utf-8"
-    )
+    tmp_path.joinpath("foo", "test_it.py").write_text("def test_it(fix): pass")
     result = pytester.runpytest("--pyargs", "foo")
     assert result.ret == 0
 
@@ -377,7 +344,7 @@ def test_conftest_symlink_files(pytester: Pytester) -> None:
             """
         ),
     }
-    pytester.makepyfile(**{f"real/{k}": v for k, v in source.items()})
+    pytester.makepyfile(**{"real/%s" % k: v for k, v in source.items()})
 
     # Create a build directory that contains symlinks to actual files
     # but doesn't symlink actual directories.
@@ -393,38 +360,17 @@ def test_conftest_symlink_files(pytester: Pytester) -> None:
 
 @pytest.mark.skipif(
     os.path.normcase("x") != os.path.normcase("X"),
-    reason="only relevant for case-insensitive file systems",
+    reason="only relevant for case insensitive file systems",
 )
 def test_conftest_badcase(pytester: Pytester) -> None:
     """Check conftest.py loading when directory casing is wrong (#5792)."""
     pytester.path.joinpath("JenkinsRoot/test").mkdir(parents=True)
     source = {"setup.py": "", "test/__init__.py": "", "test/conftest.py": ""}
-    pytester.makepyfile(**{f"JenkinsRoot/{k}": v for k, v in source.items()})
+    pytester.makepyfile(**{"JenkinsRoot/%s" % k: v for k, v in source.items()})
 
     os.chdir(pytester.path.joinpath("jenkinsroot/test"))
     result = pytester.runpytest()
     assert result.ret == ExitCode.NO_TESTS_COLLECTED
-
-
-@pytest.mark.skipif(
-    os.path.normcase("x") != os.path.normcase("X"),
-    reason="only relevant for case-insensitive file systems",
-)
-def test_conftest_badcase_argument_loaded_once(pytester: Pytester) -> None:
-    """A conftest.py is imported only once when the command-line argument
-    pointing to its directory has a different casing than on disk (#13296)."""
-    pytester.makepyfile(
-        **{
-            "reproducer/conftest.py": """
-                def pytest_addoption(parser):
-                    parser.addoption("--dummy-option", action="store_true")
-                """,
-            "reproducer/sub/test_foo.py": "def test_foo(): pass",
-        }
-    )
-    result = pytester.runpytest("Reproducer")
-    result.stdout.no_fnmatch_line("*already added*")
-    result.assert_outcomes(passed=1)
 
 
 def test_conftest_uppercase(pytester: Pytester) -> None:
@@ -454,55 +400,29 @@ def test_conftest_existing_junitxml(pytester: Pytester) -> None:
             def pytest_addoption(parser):
                 parser.addoption("--xyz", action="store_true")
             """
-        ),
-        encoding="utf-8",
+        )
     )
     pytester.makefile(ext=".xml", junit="")  # Writes junit.xml
     result = pytester.runpytest("-h", "--junitxml", "junit.xml")
     result.stdout.fnmatch_lines(["*--xyz*"])
 
 
-def test_conftests_in_invocation_dir_tests_is_initial(pytester: Pytester) -> None:
-    """An option registered in a conftest under ``test*`` subdir of the
-    invocation dir is loaded as initial when no command-line arguments
-    or `testpaths` are given (#14608).
-    """
-    pytester.makepyfile(
-        **{
-            "tests/conftest.py": """
-                def pytest_addoption(parser):
-                    parser.addoption("--db-url")
-            """,
-            "test_it.py": """
-                def test_it(request):
-                    assert request.config.getoption("--db-url") == "scheme://host/db"
-            """,
-        }
-    )
-    result = pytester.runpytest("--db-url", "scheme://host/db")
-    assert result.ret == ExitCode.OK
-    result.assert_outcomes(passed=1)
-
-
 def test_conftest_import_order(pytester: Pytester, monkeypatch: MonkeyPatch) -> None:
     ct1 = pytester.makeconftest("")
     sub = pytester.mkdir("sub")
     ct2 = sub / "conftest.py"
-    ct2.write_text("", encoding="utf-8")
+    ct2.write_text("")
 
-    def impct(p, importmode, root, consider_namespace_packages):
+    def impct(p, importmode, root):
         return p
 
     conftest = PytestPluginManager()
     conftest._confcutdir = pytester.path
     monkeypatch.setattr(conftest, "_importconftest", impct)
-    conftest._loadconftestmodules(
-        sub,
-        importmode="prepend",
-        rootpath=pytester.path,
-        consider_namespace_packages=False,
+    mods = cast(
+        List[Path],
+        conftest._getconftestmodules(sub, importmode="prepend", rootpath=pytester.path),
     )
-    mods = cast(list[Path], conftest._getconftestmodules(sub))
     expected = [ct1, ct2]
     assert mods == expected
 
@@ -529,8 +449,7 @@ def test_fixture_dependency(pytester: Pytester) -> None:
             def bar(foo):
                 return 'bar'
             """
-        ),
-        encoding="utf-8",
+        )
     )
     subsub = sub.joinpath("subsub")
     subsub.mkdir()
@@ -547,8 +466,7 @@ def test_fixture_dependency(pytester: Pytester) -> None:
             def test_event_fixture(bar):
                 assert bar == 'sub bar'
             """
-        ),
-        encoding="utf-8",
+        )
     )
     result = pytester.runpytest("sub")
     result.stdout.fnmatch_lines(["*1 passed*"])
@@ -562,11 +480,10 @@ def test_conftest_found_with_double_dash(pytester: Pytester) -> None:
             def pytest_addoption(parser):
                 parser.addoption("--hello-world", action="store_true")
             """
-        ),
-        encoding="utf-8",
+        )
     )
     p = sub.joinpath("test_hello.py")
-    p.write_text("def test_hello(): pass", encoding="utf-8")
+    p.write_text("def test_hello(): pass")
     result = pytester.runpytest(str(p) + "::test_hello", "-h")
     result.stdout.fnmatch_lines(
         """
@@ -576,7 +493,7 @@ def test_conftest_found_with_double_dash(pytester: Pytester) -> None:
 
 
 class TestConftestVisibility:
-    def _setup_tree(self, pytester: Pytester) -> dict[str, Path]:  # for issue616
+    def _setup_tree(self, pytester: Pytester) -> Dict[str, Path]:  # for issue616
         # example mostly taken from:
         # https://mail.python.org/pipermail/pytest-dev/2014-September/002617.html
         runner = pytester.mkdir("empty")
@@ -590,8 +507,7 @@ class TestConftestVisibility:
                 def fxtr():
                     return "from-package"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         package.joinpath("test_pkgroot.py").write_text(
             textwrap.dedent(
@@ -599,8 +515,7 @@ class TestConftestVisibility:
                 def test_pkgroot(fxtr):
                     assert fxtr == "from-package"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
 
         swc = package.joinpath("swc")
@@ -614,8 +529,7 @@ class TestConftestVisibility:
                 def fxtr():
                     return "from-swc"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         swc.joinpath("test_with_conftest.py").write_text(
             textwrap.dedent(
@@ -623,8 +537,7 @@ class TestConftestVisibility:
                 def test_with_conftest(fxtr):
                     assert fxtr == "from-swc"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
 
         snc = package.joinpath("snc")
@@ -637,8 +550,7 @@ class TestConftestVisibility:
                     assert fxtr == "from-package"   # No local conftest.py, so should
                                                     # use value from parent dir's
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         print("created directory structure:")
         for x in pytester.path.glob("**/"):
@@ -678,17 +590,11 @@ class TestConftestVisibility:
     ) -> None:
         """#616"""
         dirs = self._setup_tree(pytester)
-        print(f"pytest run in cwd: {dirs[chdir].relative_to(pytester.path)}")
-        print(f"pytestarg        : {testarg}")
-        print(f"expected pass    : {expect_ntests_passed}")
+        print("pytest run in cwd: %s" % (dirs[chdir].relative_to(pytester.path)))
+        print("pytestarg        : %s" % testarg)
+        print("expected pass    : %s" % expect_ntests_passed)
         os.chdir(dirs[chdir])
-        reprec = pytester.inline_run(
-            testarg,
-            "-q",
-            "--traceconfig",
-            "--confcutdir",
-            pytester.path,
-        )
+        reprec = pytester.inline_run(testarg, "-q", "--traceconfig")
         reprec.assertoutcome(passed=expect_ntests_passed)
 
 
@@ -698,13 +604,13 @@ class TestConftestVisibility:
 def test_search_conftest_up_to_inifile(
     pytester: Pytester, confcutdir: str, passed: int, error: int
 ) -> None:
-    """Test that conftest files are detected only up to a configuration file, unless
+    """Test that conftest files are detected only up to an ini file, unless
     an explicit --confcutdir option is given.
     """
     root = pytester.path
     src = root.joinpath("src")
     src.mkdir()
-    src.joinpath("pytest.ini").write_text("[pytest]", encoding="utf-8")
+    src.joinpath("pytest.ini").write_text("[pytest]")
     src.joinpath("conftest.py").write_text(
         textwrap.dedent(
             """\
@@ -712,8 +618,7 @@ def test_search_conftest_up_to_inifile(
             @pytest.fixture
             def fix1(): pass
             """
-        ),
-        encoding="utf-8",
+        )
     )
     src.joinpath("test_foo.py").write_text(
         textwrap.dedent(
@@ -723,8 +628,7 @@ def test_search_conftest_up_to_inifile(
             def test_2(out_of_reach):
                 pass
             """
-        ),
-        encoding="utf-8",
+        )
     )
     root.joinpath("conftest.py").write_text(
         textwrap.dedent(
@@ -733,19 +637,18 @@ def test_search_conftest_up_to_inifile(
             @pytest.fixture
             def out_of_reach(): pass
             """
-        ),
-        encoding="utf-8",
+        )
     )
 
     args = [str(src)]
     if confcutdir:
-        args = [f"--confcutdir={root.joinpath(confcutdir)}"]
+        args = ["--confcutdir=%s" % root.joinpath(confcutdir)]
     result = pytester.runpytest(*args)
     match = ""
     if passed:
-        match += f"*{passed} passed*"
+        match += "*%d passed*" % passed
     if error:
-        match += f"*{error} error*"
+        match += "*%d error*" % error
     result.stdout.fnmatch_lines(match)
 
 
@@ -808,288 +711,6 @@ def test_hook_proxy(pytester: Pytester) -> None:
     )
 
 
-def test_conftest_fixture_scoping_with_testpaths_outside_rootdir(
-    pytester: Pytester,
-) -> None:
-    """Regression test for #14004.
-
-    When testpaths points to a directory outside rootdir, conftest fixtures
-    from nested directories should not leak to sibling test directories.
-
-    Layout:
-        sdk/
-            pyproject.toml      (rootdir, testpaths = ["../tests/sdk"])
-        tests/
-            sdk/
-                conftest.py     (outer fixture)
-                test_outer.py
-                inner/
-                    conftest.py (inner fixture - should NOT be visible in test_outer)
-                    test_inner.py
-    """
-    root = pytester.path
-    sdk = root / "sdk"
-    sdk.mkdir()
-    sdk.joinpath("pyproject.toml").write_text(
-        textwrap.dedent("""\
-            [tool.pytest.ini_options]
-            testpaths = ["../tests/sdk"]
-        """),
-        encoding="utf-8",
-    )
-
-    tests_sdk = root / "tests" / "sdk"
-    tests_sdk.mkdir(parents=True)
-    tests_sdk.joinpath("conftest.py").write_text(
-        textwrap.dedent("""\
-            import pytest
-
-            @pytest.fixture(autouse=True)
-            def outer_fixture():
-                pass
-        """),
-        encoding="utf-8",
-    )
-    tests_sdk.joinpath("test_outer.py").write_text(
-        textwrap.dedent("""\
-            def test_outer(request):
-                fixturenames = request.fixturenames
-                assert "outer_fixture" in fixturenames
-                assert "inner_fixture" not in fixturenames
-        """),
-        encoding="utf-8",
-    )
-
-    inner = tests_sdk / "inner"
-    inner.mkdir()
-    inner.joinpath("conftest.py").write_text(
-        textwrap.dedent("""\
-            import pytest
-
-            @pytest.fixture(autouse=True)
-            def inner_fixture():
-                pass
-        """),
-        encoding="utf-8",
-    )
-    inner.joinpath("test_inner.py").write_text(
-        textwrap.dedent("""\
-            def test_inner(request):
-                fixturenames = request.fixturenames
-                assert "outer_fixture" in fixturenames
-                assert "inner_fixture" in fixturenames
-        """),
-        encoding="utf-8",
-    )
-
-    result = pytester.runpytest("--rootdir", str(sdk), "-v")
-    result.stdout.fnmatch_lines(
-        [
-            "*test_inner*PASSED*",
-            "*test_outer*PASSED*",
-            "*2 passed*",
-        ]
-    )
-
-
-def test_conftest_fixture_from_ancestor_above_rootdir(
-    pytester: Pytester,
-) -> None:
-    """Conftests from ancestor directories above rootdir that are loaded as
-    initial conftests get Session (global) visibility.
-
-    Layout:
-        project/
-            conftest.py         (defines ancestor_fixture)
-            sub/
-                pyproject.toml  (rootdir)
-                test_it.py      (should see ancestor_fixture)
-    """
-    root = pytester.path
-    root.joinpath("conftest.py").write_text(
-        textwrap.dedent("""\
-            import pytest
-
-            @pytest.fixture
-            def ancestor_fixture():
-                return "from-ancestor"
-        """),
-        encoding="utf-8",
-    )
-    sub = root / "sub"
-    sub.mkdir()
-    sub.joinpath("pyproject.toml").write_text(
-        "[tool.pytest.ini_options]\n", encoding="utf-8"
-    )
-    sub.joinpath("test_it.py").write_text(
-        textwrap.dedent("""\
-            def test_uses_ancestor(ancestor_fixture):
-                assert ancestor_fixture == "from-ancestor"
-        """),
-        encoding="utf-8",
-    )
-
-    result = pytester.runpytest("--rootdir", str(sub), "--confcutdir", str(root), "-v")
-    result.stdout.fnmatch_lines(["*test_uses_ancestor*PASSED*", "*1 passed*"])
-
-
-def test_rootdir_conftest_visible_outside_rootdir(pytester: Pytester) -> None:
-    """A conftest located in the rootdir provides fixtures to items that are
-    collected from *outside* the rootdir.
-
-    Before pytest 9.1 the rootdir conftest got an empty baseid (which matches
-    every collected item), so its fixtures were visible session-wide. The
-    node-based scoping introduced in #14098 (pytest 9.1) inadvertently scoped
-    it to its own Directory node, making it invisible to items collected from
-    a parent/sibling of the rootdir. Regression test for #14683.
-
-    Layout::
-
-        project/                  <- pytest invoked here
-            xclim/                <- collected (``--doctest-modules xclim``)
-                testing/           <- rootdir (``--rootdir xclim/testing``)
-                    conftest.py    <- defines a fixture
-                core/
-                    test_it.py     <- collected from outside rootdir
-    """
-    root = pytester.path
-    testing = root / "xclim" / "testing"
-    testing.mkdir(parents=True)
-    testing.joinpath("conftest.py").write_text(
-        textwrap.dedent("""\
-            import pytest
-
-            @pytest.fixture
-            def rootdir_fixture():
-                return "from-rootdir"
-        """),
-        encoding="utf-8",
-    )
-    core = root / "xclim" / "core"
-    core.mkdir()
-    core.joinpath("test_it.py").write_text(
-        textwrap.dedent("""\
-            def test_uses_rootdir(rootdir_fixture):
-                assert rootdir_fixture == "from-rootdir"
-        """),
-        encoding="utf-8",
-    )
-
-    result = pytester.runpytest(
-        "--rootdir", str(testing), "--doctest-modules", "xclim", "-v"
-    )
-    result.stdout.fnmatch_lines(["*test_uses_rootdir*PASSED*", "*1 passed*"])
-
-
-def test_fixture_closure_order_independence_with_parametrize(
-    pytester: Pytester,
-) -> None:
-    """Regression test for #14635.
-
-    A test's fixture closure (and thus parametrize validation) should be
-    independent of which unrelated paths were collected earlier in the session.
-
-    The scenario: a test uses @pytest.mark.parametrize("fixture_param", [...])
-    where fixture_param is NOT a direct arg of the test but IS an argname of a
-    fixture the test depends on transitively. Collecting unrelated directories
-    before the test's directory should not cause the fixture_param to drop out
-    of the closure.
-    """
-    root = pytester.path
-    tests = root / "tests"
-    tests.mkdir()
-    tests.joinpath("__init__.py").write_text("", encoding="utf-8")
-
-    # tests/conftest.py - empty (or with some unrelated fixture)
-    tests.joinpath("conftest.py").write_text(
-        textwrap.dedent("""\
-            import pytest
-        """),
-        encoding="utf-8",
-    )
-
-    # tests/components/ with its conftest
-    components = tests / "components"
-    components.mkdir()
-    components.joinpath("__init__.py").write_text("", encoding="utf-8")
-    components.joinpath("conftest.py").write_text(
-        textwrap.dedent("""\
-            import pytest
-
-            @pytest.fixture
-            def cache_dir_side_effect():
-                return None
-
-            @pytest.fixture
-            def mock_init_cache_dir(cache_dir_side_effect):
-                return cache_dir_side_effect
-
-            @pytest.fixture
-            def mock_cache_dir(mock_init_cache_dir):
-                return mock_init_cache_dir
-        """),
-        encoding="utf-8",
-    )
-
-    # tests/components/water_heater/ - unrelated test directory
-    water_heater = components / "water_heater"
-    water_heater.mkdir()
-    water_heater.joinpath("__init__.py").write_text("", encoding="utf-8")
-    water_heater.joinpath("test_water_heater.py").write_text(
-        textwrap.dedent("""\
-            def test_water_heater():
-                pass
-        """),
-        encoding="utf-8",
-    )
-
-    # tests/components/tts/ - the problematic test directory
-    tts = components / "tts"
-    tts.mkdir()
-    tts.joinpath("__init__.py").write_text("", encoding="utf-8")
-    tts.joinpath("conftest.py").write_text(
-        textwrap.dedent("""\
-            import pytest
-
-            @pytest.fixture(autouse=True)
-            def mock_cache_dir(mock_cache_dir):
-                # Autouse override that requests the parent fixture of same name
-                return mock_cache_dir
-        """),
-        encoding="utf-8",
-    )
-    tts.joinpath("test_init.py").write_text(
-        textwrap.dedent("""\
-            import pytest
-
-            @pytest.mark.parametrize("cache_dir_side_effect", ["error_value"])
-            async def test_setup_no_access(mock_init_cache_dir):
-                assert mock_init_cache_dir == "error_value"
-        """),
-        encoding="utf-8",
-    )
-
-    # tests/test_config_entries.py - another unrelated test
-    tests.joinpath("test_config_entries.py").write_text(
-        textwrap.dedent("""\
-            def test_config():
-                pass
-        """),
-        encoding="utf-8",
-    )
-
-    # This order triggers the bug: collecting water_heater and config_entries
-    # BEFORE tts causes the fixture closure to be wrong.
-    result = pytester.runpytest(
-        "--collect-only",
-        str(water_heater),
-        str(tests / "test_config_entries.py"),
-        str(tts / "test_init.py"),
-    )
-    result.stdout.fnmatch_lines(["*test_setup_no_access*"])
-    assert result.ret == ExitCode.OK
-
-
 def test_required_option_help(pytester: Pytester) -> None:
     pytester.makeconftest("assert 0")
     x = pytester.mkdir("x")
@@ -1099,8 +720,7 @@ def test_required_option_help(pytester: Pytester) -> None:
             def pytest_addoption(parser):
                 parser.addoption("--xyz", action="store_true", required=True)
             """
-        ),
-        encoding="utf-8",
+        )
     )
     result = pytester.runpytest("-h", x)
     result.stdout.no_fnmatch_line("*argument --xyz is required*")

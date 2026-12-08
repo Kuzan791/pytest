@@ -1,26 +1,19 @@
-# mypy: allow-untyped-defs
 """Support for presenting detailed information in failing assertions."""
-
-from __future__ import annotations
-
-from collections.abc import Generator
 import sys
 from typing import Any
-from typing import Protocol
+from typing import Generator
+from typing import List
+from typing import Optional
 from typing import TYPE_CHECKING
 
 from _pytest.assertion import rewrite
 from _pytest.assertion import truncate
 from _pytest.assertion import util
-from _pytest.assertion._typing import _AssertionTextDiffStyle
-from _pytest.assertion._typing import NO_TRUNCATION_BUDGET
-from _pytest.assertion._typing import TruncationBudget
 from _pytest.assertion.rewrite import assertstate_key
 from _pytest.config import Config
 from _pytest.config import hookimpl
 from _pytest.config.argparsing import Parser
 from _pytest.nodes import Item
-
 
 if TYPE_CHECKING:
     from _pytest.main import Session
@@ -50,41 +43,6 @@ def pytest_addoption(parser: Parser) -> None:
         "Make sure to delete any previously generated pyc cache files.",
     )
 
-    # ``int | str`` (not plain ``int``) for backward compatibility: INI files
-    # and ``-o`` overrides provide the value as a string.
-    parser.addini(
-        "truncation_limit_lines",
-        type=int | str,
-        default=None,
-        help="Set threshold of LINES after which truncation will take effect",
-    )
-    parser.addini(
-        "truncation_limit_chars",
-        type=int | str,
-        default=None,
-        help=("Set threshold of CHARS after which truncation will take effect"),
-    )
-    parser.addini(
-        "assertion_text_diff_style",
-        type=_AssertionTextDiffStyle,
-        default="ndiff",
-        help="Choose how pytest renders diffs for string equality assertions",
-    )
-
-    Config._add_verbosity_ini(
-        parser,
-        Config.VERBOSITY_ASSERTIONS,
-        help=(
-            "Specify a verbosity level for assertions, overriding the main level. "
-            "Higher levels will provide more detailed explanation when an assertion fails."
-        ),
-    )
-
-
-def pytest_configure(config: Config) -> None:
-    # Eagerly validate the value; it is only read lazily when an assertion fails.
-    config.getini("assertion_text_diff_style")
-
 
 def register_assert_rewrite(*names: str) -> None:
     """Register one or more module names to be rewritten on import.
@@ -95,24 +53,21 @@ def register_assert_rewrite(*names: str) -> None:
     actually imported, usually in your __init__.py if you are a plugin
     using a package.
 
-    :param names: The module names to register.
+    :raises TypeError: If the given module names are not strings.
     """
     for name in names:
         if not isinstance(name, str):
             msg = "expected module names as *args, got {0} instead"  # type: ignore[unreachable]
             raise TypeError(msg.format(repr(names)))
-    rewrite_hook: RewriteHook
     for hook in sys.meta_path:
         if isinstance(hook, rewrite.AssertionRewritingHook):
-            rewrite_hook = hook
+            importhook = hook
             break
     else:
-        rewrite_hook = DummyRewriteHook()
-    rewrite_hook.mark_rewrite(*names)
-
-
-class RewriteHook(Protocol):
-    def mark_rewrite(self, *names: str) -> None: ...
+        # TODO(typing): Add a protocol for mark_rewrite() and use it
+        # for importhook and for PytestPluginManager.rewrite_hook.
+        importhook = DummyRewriteHook()  # type: ignore
+    importhook.mark_rewrite(*names)
 
 
 class DummyRewriteHook:
@@ -128,7 +83,7 @@ class AssertionState:
     def __init__(self, config: Config, mode) -> None:
         self.mode = mode
         self.trace = config.trace.root.get("assertion")
-        self.hook: rewrite.AssertionRewritingHook | None = None
+        self.hook: Optional[rewrite.AssertionRewritingHook] = None
 
 
 def install_importhook(config: Config) -> rewrite.AssertionRewritingHook:
@@ -147,7 +102,7 @@ def install_importhook(config: Config) -> rewrite.AssertionRewritingHook:
     return hook
 
 
-def pytest_collection(session: Session) -> None:
+def pytest_collection(session: "Session") -> None:
     # This hook is only called when test modules are collected
     # so for example not in the managing process of pytest-xdist
     # (which does not collect test modules).
@@ -157,17 +112,18 @@ def pytest_collection(session: Session) -> None:
             assertstate.hook.set_session(session)
 
 
-@hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_protocol(item: Item) -> Generator[None, object, object]:
+@hookimpl(tryfirst=True, hookwrapper=True)
+def pytest_runtest_protocol(item: Item) -> Generator[None, None, None]:
     """Setup the pytest_assertrepr_compare and pytest_assertion_pass hooks.
 
     The rewrite module will use util._reprcompare if it exists to use custom
     reporting via the pytest_assertrepr_compare hook.  This sets up this custom
     comparison for the test.
     """
+
     ihook = item.ihook
 
-    def callbinrepr(op, left: object, right: object) -> str | None:
+    def callbinrepr(op, left: object, right: object) -> Optional[str]:
         """Call the pytest_assertrepr_compare hook and prepare the result.
 
         This uses the first result from the hook and then ensures the
@@ -187,14 +143,12 @@ def pytest_runtest_protocol(item: Item) -> Generator[None, object, object]:
         )
         for new_expl in hook_result:
             if new_expl:
-                new_expl = truncate.materialize_with_truncation(new_expl, item.config)
-                # A truthy-but-empty iterable materialises to [], so re-check.
-                if new_expl:
-                    new_expl = [line.replace("\n", "\\n") for line in new_expl]
-                    res = "\n~".join(new_expl)
-                    if item.config.getvalue("assertmode") == "rewrite":
-                        res = res.replace("%", "%%")
-                    return res
+                new_expl = truncate.truncate_if_required(new_expl, item)
+                new_expl = [line.replace("\n", "\\n") for line in new_expl]
+                res = "\n~".join(new_expl)
+                if item.config.getvalue("assertmode") == "rewrite":
+                    res = res.replace("%", "%%")
+                return res
         return None
 
     saved_assert_hooks = util._reprcompare, util._assertion_pass
@@ -208,14 +162,13 @@ def pytest_runtest_protocol(item: Item) -> Generator[None, object, object]:
 
         util._assertion_pass = call_assertion_pass_hook
 
-    try:
-        return (yield)
-    finally:
-        util._reprcompare, util._assertion_pass = saved_assert_hooks
-        util._config = None
+    yield
+
+    util._reprcompare, util._assertion_pass = saved_assert_hooks
+    util._config = None
 
 
-def pytest_sessionfinish(session: Session) -> None:
+def pytest_sessionfinish(session: "Session") -> None:
     assertstate = session.config.stash.get(assertstate_key, None)
     if assertstate:
         if assertstate.hook is not None:
@@ -224,35 +177,5 @@ def pytest_sessionfinish(session: Session) -> None:
 
 def pytest_assertrepr_compare(
     config: Config, op: str, left: Any, right: Any
-) -> list[str] | None:
-    if config.pluginmanager.has_plugin("terminalreporter"):
-        highlighter = config.get_terminal_writer()._highlight
-    else:
-        # Keep it plaintext when not using terminalrepoterer (#14377).
-        highlighter = util.dummy_highlighter
-    # When truncation is going to clip the explanation downstream, cap the
-    # comparison helpers' formatting at what the truncator will actually pull
-    # (the raw limits plus the footer slack) so no effort is spent formatting
-    # lines/chars that would be dropped anyway.
-    should_truncate, base_budget = truncate._get_truncation_parameters(config)
-    if should_truncate:
-        truncation_budget = TruncationBudget(
-            max_lines=base_budget.max_lines + truncate.TRUNCATION_FOOTER_LINES + 1
-            if base_budget.max_lines > 0
-            else 0,
-            max_chars=base_budget.max_chars + truncate.TRUNCATION_FOOTER_CHARS
-            if base_budget.max_chars > 0
-            else 0,
-        )
-    else:
-        truncation_budget = NO_TRUNCATION_BUDGET
-    lines = util.assertrepr_compare(
-        op=op,
-        left=left,
-        right=right,
-        verbose=config.get_verbosity(Config.VERBOSITY_ASSERTIONS),
-        highlighter=highlighter,
-        assertion_text_diff_style=config.getini("assertion_text_diff_style"),
-        truncation_budget=truncation_budget,
-    )
-    return truncate.materialize_with_truncation(lines, config) or None
+) -> Optional[List[str]]:
+    return util.assertrepr_compare(config=config, op=op, left=left, right=right)

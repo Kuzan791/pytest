@@ -1,16 +1,13 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
+import re
+import sys
+import warnings
+from pathlib import Path
 
-import io
-from types import TracebackType
-
-from _pytest import deprecated
-from _pytest.pytester import Pytester
-from _pytest.scope import Scope
-from _pytest.terminal import TerminalReporter
 import pytest
+from _pytest import deprecated
+from _pytest.compat import legacy_path
+from _pytest.pytester import Pytester
 from pytest import PytestDeprecationWarning
-from pytest import PytestRemovedIn10Warning
 
 
 @pytest.mark.parametrize("plugin", sorted(deprecated.DEPRECATED_EXTERNAL_PLUGINS))
@@ -18,71 +15,59 @@ from pytest import PytestRemovedIn10Warning
 def test_external_plugins_integrated(pytester: Pytester, plugin) -> None:
     pytester.syspathinsert()
     pytester.makepyfile(**{plugin: ""})
-    recorded = []
 
-    class Recorder:
-        def pytest_warning_recorded(self, warning_message):
-            recorded.append(warning_message)
-
-    pytester.plugins = [Recorder()]
-    pytester.parseconfig("-p", plugin)
-
-    assert len(recorded) == 1
-    assert recorded[0].category is pytest.PytestConfigWarning
+    with pytest.warns(pytest.PytestConfigWarning):
+        pytester.parseconfig("-p", plugin)
 
 
-def test_hookspec_via_function_attributes_are_deprecated():
-    from _pytest.config import PytestPluginManager
-
-    pm = PytestPluginManager()
-
-    class DeprecatedHookMarkerSpec:
-        def pytest_bad_hook(self):
-            pass
-
-        pytest_bad_hook.historic = False  # type: ignore[attr-defined]
-
-    with pytest.warns(
-        PytestDeprecationWarning,
-        match=r"Please use the pytest\.hookspec\(historic=False\) decorator",
-    ) as recorder:
-        pm.add_hookspecs(DeprecatedHookMarkerSpec)
-    (record,) = recorder
-    assert (
-        record.lineno
-        == DeprecatedHookMarkerSpec.pytest_bad_hook.__code__.co_firstlineno
+def test_fscollector_gethookproxy_isinitpath(pytester: Pytester) -> None:
+    module = pytester.getmodulecol(
+        """
+        def test_foo(): pass
+        """,
+        withinit=True,
     )
-    assert record.filename == __file__
+    assert isinstance(module, pytest.Module)
+    package = module.parent
+    assert isinstance(package, pytest.Package)
+
+    with pytest.warns(pytest.PytestDeprecationWarning, match="gethookproxy"):
+        package.gethookproxy(pytester.path)
+
+    with pytest.warns(pytest.PytestDeprecationWarning, match="isinitpath"):
+        package.isinitpath(pytester.path)
+
+    # The methods on Session are *not* deprecated.
+    session = module.session
+    with warnings.catch_warnings(record=True) as rec:
+        session.gethookproxy(pytester.path)
+        session.isinitpath(pytester.path)
+    assert len(rec) == 0
 
 
-def test_hookimpl_via_function_attributes_are_deprecated():
-    from _pytest.config import PytestPluginManager
+def test_strict_option_is_deprecated(pytester: Pytester) -> None:
+    """--strict is a deprecated alias to --strict-markers (#7530)."""
+    pytester.makepyfile(
+        """
+        import pytest
 
-    pm = PytestPluginManager()
-
-    class DeprecatedMarkImplPlugin:
-        def pytest_runtest_call(self):
-            pass
-
-        pytest_runtest_call.tryfirst = True  # type: ignore[attr-defined]
-
-    with pytest.warns(
-        PytestDeprecationWarning,
-        match=r"Please use the pytest.hookimpl\(tryfirst=True\)",
-    ) as recorder:
-        pm.register(DeprecatedMarkImplPlugin())
-    (record,) = recorder
-    assert (
-        record.lineno
-        == DeprecatedMarkImplPlugin.pytest_runtest_call.__code__.co_firstlineno
+        @pytest.mark.unknown
+        def test_foo(): pass
+        """
     )
-    assert record.filename == __file__
+    result = pytester.runpytest("--strict")
+    result.stdout.fnmatch_lines(
+        [
+            "'unknown' not found in `markers` configuration option",
+            "*PytestRemovedIn8Warning: The --strict option is deprecated, use --strict-markers instead.",
+        ]
+    )
 
 
 def test_yield_fixture_is_deprecated() -> None:
-    with pytest.warns(PytestRemovedIn10Warning, match=r"yield_fixture is deprecated"):
+    with pytest.warns(DeprecationWarning, match=r"yield_fixture is deprecated"):
 
-        @pytest.yield_fixture  # type: ignore[deprecated]
+        @pytest.yield_fixture
         def fix():
             assert False
 
@@ -101,316 +86,148 @@ def test_private_is_deprecated() -> None:
     PrivateInit(10, _ispytest=True)
 
 
-@pytest.mark.parametrize(
-    "scope", [Scope.Class, Scope.Module, Scope.Package, Scope.Session]
-)
-def test_higher_scope_instance_method_is_deprecated(
-    pytester: Pytester, scope: Scope
-) -> None:
-    pytester.makepyfile(
-        f"""
-        import pytest
+@pytest.mark.parametrize("hooktype", ["hook", "ihook"])
+def test_hookproxy_warnings_for_pathlib(tmp_path, hooktype, request):
+    path = legacy_path(tmp_path)
 
-        class TestClass:
-            @pytest.fixture(scope="{scope.value}")
-            def fix(self):
-                self.attr = True
+    PATH_WARN_MATCH = r".*path: py\.path\.local\) argument is deprecated, please use \(collection_path: pathlib\.Path.*"
+    if hooktype == "ihook":
+        hooks = request.node.ihook
+    else:
+        hooks = request.config.hook
 
-            def test_foo(self, fix):
-                pass
+    with pytest.warns(PytestDeprecationWarning, match=PATH_WARN_MATCH) as r:
+        l1 = sys._getframe().f_lineno
+        hooks.pytest_ignore_collect(
+            config=request.config, path=path, collection_path=tmp_path
+        )
+        l2 = sys._getframe().f_lineno
+
+    (record,) = r
+    assert record.filename == __file__
+    assert l1 < record.lineno < l2
+
+    hooks.pytest_ignore_collect(config=request.config, collection_path=tmp_path)
+
+    # Passing entirely *different* paths is an outright error.
+    with pytest.raises(ValueError, match=r"path.*fspath.*need to be equal"):
+        with pytest.warns(PytestDeprecationWarning, match=PATH_WARN_MATCH) as r:
+            hooks.pytest_ignore_collect(
+                config=request.config, path=path, collection_path=Path("/bla/bla")
+            )
+
+
+def test_warns_none_is_deprecated():
+    with pytest.warns(
+        PytestDeprecationWarning,
+        match=re.escape(
+            "Passing None has been deprecated.\n"
+            "See https://docs.pytest.org/en/latest/how-to/capture-warnings.html"
+            "#additional-use-cases-of-warnings-in-tests"
+            " for alternatives in common use cases."
+        ),
+    ):
+        with pytest.warns(None):  # type: ignore[call-overload]
+            pass
+
+
+class TestSkipMsgArgumentDeprecated:
+    def test_skip_with_msg_is_deprecated(self, pytester: Pytester) -> None:
+        p = pytester.makepyfile(
+            """
+            import pytest
+
+            def test_skipping_msg():
+                pytest.skip(msg="skippedmsg")
+            """
+        )
+        result = pytester.runpytest(p)
+        result.stdout.fnmatch_lines(
+            [
+                "*PytestRemovedIn8Warning: pytest.skip(msg=...) is now deprecated, "
+                "use pytest.skip(reason=...) instead",
+                '*pytest.skip(msg="skippedmsg")*',
+            ]
+        )
+        result.assert_outcomes(skipped=1, warnings=1)
+
+    def test_fail_with_msg_is_deprecated(self, pytester: Pytester) -> None:
+        p = pytester.makepyfile(
+            """
+            import pytest
+
+            def test_failing_msg():
+                pytest.fail(msg="failedmsg")
+            """
+        )
+        result = pytester.runpytest(p)
+        result.stdout.fnmatch_lines(
+            [
+                "*PytestRemovedIn8Warning: pytest.fail(msg=...) is now deprecated, "
+                "use pytest.fail(reason=...) instead",
+                '*pytest.fail(msg="failedmsg")',
+            ]
+        )
+        result.assert_outcomes(failed=1, warnings=1)
+
+    def test_exit_with_msg_is_deprecated(self, pytester: Pytester) -> None:
+        p = pytester.makepyfile(
+            """
+            import pytest
+
+            def test_exit_msg():
+                pytest.exit(msg="exitmsg")
+            """
+        )
+        result = pytester.runpytest(p)
+        result.stdout.fnmatch_lines(
+            [
+                "*PytestRemovedIn8Warning: pytest.exit(msg=...) is now deprecated, "
+                "use pytest.exit(reason=...) instead",
+            ]
+        )
+        result.assert_outcomes(warnings=1)
+
+
+def test_deprecation_of_cmdline_preparse(pytester: Pytester) -> None:
+    pytester.makeconftest(
+        """
+        def pytest_cmdline_preparse(config, args):
+            ...
+
         """
     )
-    result = pytester.runpytest("-Werror::pytest.PytestRemovedIn10Warning")
-    result.assert_outcomes(errors=1)
+    result = pytester.runpytest()
     result.stdout.fnmatch_lines(
-        ["*PytestRemovedIn10Warning: *-scoped fixtures defined as instance methods*"]
+        [
+            "*PytestRemovedIn8Warning: The pytest_cmdline_preparse hook is deprecated*",
+            "*Please use pytest_load_initial_conftests hook instead.*",
+        ]
     )
 
 
-@pytest.mark.parametrize(
-    "scope", [Scope.Class, Scope.Module, Scope.Package, Scope.Session]
-)
-def test_higher_scope_classmethod_fixture_not_deprecated(
-    pytester: Pytester, scope: Scope
-) -> None:
-    """A higher-scoped fixture defined as @classmethod does NOT warn."""
-    pytester.makepyfile(
-        f"""
-        import pytest
+def test_node_ctor_fspath_argument_is_deprecated(pytester: Pytester) -> None:
+    mod = pytester.getmodulecol("")
 
-        class TestClass:
-            @pytest.fixture(scope="{scope.value}")
-            @classmethod
-            def fix(cls):
-                cls.attr = True
-
-            def test_foo(self, fix):
-                assert type(self).attr is True
-        """
-    )
-    result = pytester.runpytest("-Werror::pytest.PytestRemovedIn10Warning")
-    result.assert_outcomes(passed=1)
-
-
-@pytest.mark.parametrize("scope", list(Scope))
-def test_staticmethod_fixture_not_deprecated(pytester: Pytester, scope: Scope) -> None:
-    """A fixture at any scope defined as @staticmethod does NOT warn."""
-    pytester.makepyfile(
-        f"""
-        import pytest
-
-        class TestClass:
-            @pytest.fixture(scope="{scope.value}")
-            @staticmethod
-            def fix():
-                pass
-
-            def test_foo(self, fix):
-                pass
-        """
-    )
-    result = pytester.runpytest("-Werror::pytest.PytestRemovedIn10Warning")
-    result.assert_outcomes(passed=1)
-
-
-class TestFixtureNodeidDeprecations:
-    """Tests for deprecated baseid/nodeid string APIs in fixture registration.
-
-    AI-generated coverage tests for legacy paths that will be removed in
-    pytest 10. These exist solely to maintain patch coverage until the
-    deprecated code is deleted.
-
-    Legacy paths covered:
-    - parsefactories(obj, nodeid_string) deprecation warning
-    - parsefactories(obj, None) does NOT warn (standard plugin pattern)
-    - parsefactories() with no args raises TypeError
-    - _register_fixture(nodeid=string) deprecation warning
-    - _nodeid_autousenames population and _getautousenames yield
-    - _matchfactories string-based fallback (match + non-match branches)
-    """
-
-    def test_parsefactories_nodeid_deprecation(self, pytester: Pytester) -> None:
-        """parsefactories(obj, "path") warns; parsefactories(obj, None) does not."""
-        pytester.makeconftest(
-            """
-            import pytest
-            import types
-            import warnings
-
-            def pytest_collection_modifyitems(session, items):
-                fm = session._fixturemanager
-
-                @pytest.fixture
-                def fix_a():
-                    return "a"
-
-                @pytest.fixture
-                def fix_b():
-                    return "b"
-
-                mod_with_path = types.ModuleType("plugin_path")
-                mod_with_path.fix_a = fix_a
-                mod_none = types.ModuleType("plugin_none")
-                mod_none.fix_b = fix_b
-
-                with warnings.catch_warnings(record=True) as w:
-                    warnings.simplefilter("always")
-                    fm.parsefactories(mod_with_path, "some/nodeid")
-                    fm.parsefactories(mod_none, None)
-
-                nodeid_warns = [x for x in w if "parsefactories" in str(x.message)]
-                assert len(nodeid_warns) == 2, f"Expected 2 warning, got: {w}"
-            """
+    with pytest.warns(
+        pytest.PytestDeprecationWarning,
+        match=re.escape("The (fspath: py.path.local) argument to File is deprecated."),
+    ):
+        pytest.File.from_parent(
+            parent=mod.parent,
+            fspath=legacy_path("bla"),
         )
-        pytester.makepyfile(
-            """
-            def test_global_fix(fix_b):
-                assert fix_b == "b"
-            """
-        )
-        result = pytester.runpytest("-W", "default::pytest.PytestRemovedIn10Warning")
-        result.assert_outcomes(passed=1)
-
-    def test_parsefactories_no_args_raises_typeerror(self, pytester: Pytester) -> None:
-        """parsefactories() with no holder and no node_or_obj raises TypeError."""
-        pytester.makeconftest(
-            """
-            import pytest
-
-            def pytest_collection_modifyitems(session, items):
-                fm = session._fixturemanager
-                with pytest.raises(TypeError, match="requires holder or node_or_obj"):
-                    fm.parsefactories()
-            """
-        )
-        pytester.makepyfile("def test_pass(): pass")
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1)
-
-    def test_register_fixture_nodeid_and_autouse_legacy(
-        self, pytester: Pytester
-    ) -> None:
-        """_register_fixture(nodeid=string) warns and autouse populates/yields.
-
-        Covers end-to-end:
-        - Deprecation warning on _register_fixture(nodeid=...)
-        - _nodeid_autousenames populated for autouse + non-empty nodeid
-        - _getautousenames yields from nodeid_basenames at lookup time
-        """
-        pytester.makeconftest(
-            """
-            import pytest
-            import warnings
-
-            _done = False
-
-            def pytest_collectstart(collector):
-                global _done
-                if _done or not hasattr(collector.session, "_fixturemanager"):
-                    return
-                if collector.nodeid == "":
-                    return
-                _done = True
-                fm = collector.session._fixturemanager
-                with warnings.catch_warnings(record=True) as w:
-                    warnings.simplefilter("always")
-                    fm._register_fixture(
-                        name="legacy_autouse",
-                        func=lambda: None,
-                        nodeid=collector.nodeid,
-                        autouse=True,
-                    )
-                assert any("_register_fixture" in str(x.message) for x in w)
-                assert "legacy_autouse" in fm._nodeid_autousenames[collector.nodeid]
-            """
-        )
-        pytester.makepyfile(
-            """
-            def test_autouse_yielded(request):
-                assert "legacy_autouse" in request.fixturenames
-            """
-        )
-        result = pytester.runpytest("-W", "default::pytest.PytestRemovedIn10Warning")
-        result.assert_outcomes(passed=1)
-
-    def test_matchfactories_string_fallback(self, pytester: Pytester) -> None:
-        """_matchfactories uses baseid string matching for legacy fixtures.
-
-        Exercises both branches:
-        - baseid="" matches all nodes (global fixture)
-        - baseid="nonexistent/path" matches nothing (scoped fixture invisible)
-        """
-        pytester.makeconftest(
-            """
-            import pytest
-            import warnings
-
-            def pytest_collection_modifyitems(session, items):
-                fm = session._fixturemanager
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    fm._register_fixture(
-                        name="global_legacy", func=lambda: "ok", nodeid=""
-                    )
-                    fm._register_fixture(
-                        name="scoped_legacy", func=lambda: "nope",
-                        nodeid="nonexistent/path",
-                    )
-            """
-        )
-        pytester.makepyfile(
-            """
-            def test_global_visible(global_legacy):
-                assert global_legacy == "ok"
-
-            def test_scoped_invisible(request):
-                defs = request.session._fixturemanager.getfixturedefs(
-                    "scoped_legacy", request._pyfuncitem
-                )
-                assert defs == []
-            """
-        )
-        result = pytester.runpytest("-W", "ignore::pytest.PytestRemovedIn10Warning")
-        result.assert_outcomes(passed=2)
-
-    def test_fixturedef_has_location_deprecated(self, pytester: Pytester) -> None:
-        """Accessing FixtureDef.has_location warns."""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture
-            def fix():
-                return 1
-
-            def test_it(request):
-                fixturedef = request._fixturemanager.getfixturedefs(
-                    "fix", request._pyfuncitem
-                )[0]
-                with pytest.warns(
-                    pytest.PytestRemovedIn10Warning, match="has_location"
-                ):
-                    assert fixturedef.has_location is True
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1)
 
 
-def test_callspec2_renamed() -> None:
-    """Importing/accessing CallSpec2 warns and returns CallSpec."""
-    import _pytest.python as python_mod
-    from _pytest.python import CallSpec
+def test_importing_instance_is_deprecated(pytester: Pytester) -> None:
+    with pytest.warns(
+        pytest.PytestDeprecationWarning,
+        match=re.escape("The pytest.Instance collector type is deprecated"),
+    ):
+        pytest.Instance
 
-    with pytest.warns(pytest.PytestRemovedIn10Warning, match="CallSpec2"):
-        from _pytest.python import CallSpec2
-
-    assert CallSpec2 is CallSpec
-
-    with pytest.warns(pytest.PytestRemovedIn10Warning, match="CallSpec2"):
-        assert python_mod.CallSpec2 is CallSpec
-
-
-def test_deprecation_warning_instance_not_shared_across_raises() -> None:
-    """Each raise must use a fresh warning instance (#14912).
-
-    When a warning is raised as an error, CPython appends to the exception's
-    existing ``__traceback__`` instead of replacing it, so reusing a single
-    module-level instance accumulates stale frames from previous raises.
-    """
-    import warnings
-
-    class PrivateClass:
-        def __init__(self) -> None:
-            deprecated.check_ispytest(False)
-
-    def count_frames(tb: TracebackType | None) -> int:
-        n = 0
-        while tb is not None:
-            n += 1
-            tb = tb.tb_next
-        return n
-
-    def raise_and_count() -> int:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", PytestDeprecationWarning)
-            with pytest.raises(PytestDeprecationWarning) as excinfo:
-                PrivateClass()
-        return count_frames(excinfo.value.__traceback__)
-
-    first = raise_and_count()
-    second = raise_and_count()
-
-    # The traceback of a shared instance would grow with every raise.
-    assert second <= first
-
-
-def test_terminal_write_line_bytes_deprecated(pytester: Pytester) -> None:
-    config = pytester.parseconfig()
-    output = io.StringIO()
-    reporter = TerminalReporter(config, output)
-
-    with pytest.warns(PytestRemovedIn10Warning, match=r"write_line\(\)"):
-        reporter.write_line(b"hello")
-
-    assert "hello" in output.getvalue()
+    with pytest.warns(
+        pytest.PytestDeprecationWarning,
+        match=re.escape("The pytest.Instance collector type is deprecated"),
+    ):
+        from _pytest.python import Instance  # noqa: F401

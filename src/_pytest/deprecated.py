@@ -4,21 +4,15 @@ is planned to be removed in the next pytest release.
 Keeping it in a central location makes it easy to track what is deprecated and should
 be removed when the time comes.
 
-All constants defined in this module should be instances of
-:class:`UnformattedWarning`, whose ``format`` method returns a fresh warning
-instance each time. Do not warn with shared warning instances: if a warning is
-raised as an error, CPython appends to the exception's existing ``__traceback__``,
-so a process-lifetime instance would accumulate stale frames from previous raises.
+All constants defined in this module should be either instances of
+:class:`PytestWarning`, or :class:`UnformattedWarning`
+in case of warnings which need to format their messages.
 """
-
-from __future__ import annotations
-
 from warnings import warn
 
 from _pytest.warning_types import PytestDeprecationWarning
-from _pytest.warning_types import PytestRemovedIn10Warning
+from _pytest.warning_types import PytestRemovedIn8Warning
 from _pytest.warning_types import UnformattedWarning
-
 
 # set of plugins which have been integrated into the core; we use this list to ignore
 # them during registration to avoid conflicts
@@ -26,99 +20,83 @@ DEPRECATED_EXTERNAL_PLUGINS = {
     "pytest_catchlog",
     "pytest_capturelog",
     "pytest_faulthandler",
-    "pytest_subtests",
 }
 
 
-# This could have been removed pytest 8, but it's harmless and common, so no rush to remove.
-YIELD_FIXTURE = UnformattedWarning(
-    PytestRemovedIn10Warning,
+# This can be* removed pytest 8, but it's harmless and common, so no rush to remove.
+# * If you're in the future: "could have been".
+YIELD_FIXTURE = PytestDeprecationWarning(
     "@pytest.yield_fixture is deprecated.\n"
-    "Use @pytest.fixture instead; they are the same.",
+    "Use @pytest.fixture instead; they are the same."
 )
 
-CLASS_FIXTURE_INSTANCE_METHOD = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "{scope}-scoped fixtures defined as instance methods are deprecated.\n"
-    "Instance attributes set in the {fixturename!r} fixture will NOT be visible to test methods,\n"
-    "as each test gets a new instance while the fixture runs only once per class.\n"
-    "Use a @classmethod decorator below @pytest.fixture and set attributes on cls instead.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method",
+WARNING_CMDLINE_PREPARSE_HOOK = PytestRemovedIn8Warning(
+    "The pytest_cmdline_preparse hook is deprecated and will be removed in a future release. \n"
+    "Please use pytest_load_initial_conftests hook instead."
+)
+
+FSCOLLECTOR_GETHOOKPROXY_ISINITPATH = PytestRemovedIn8Warning(
+    "The gethookproxy() and isinitpath() methods of FSCollector and Package are deprecated; "
+    "use self.session.gethookproxy() and self.session.isinitpath() instead. "
+)
+
+STRICT_OPTION = PytestRemovedIn8Warning(
+    "The --strict option is deprecated, use --strict-markers instead."
 )
 
 # This deprecation is never really meant to be removed.
-PRIVATE = UnformattedWarning(
-    PytestDeprecationWarning,
-    "A private pytest class or function was used.",
+PRIVATE = PytestDeprecationWarning("A private pytest class or function was used.")
+
+ARGUMENT_PERCENT_DEFAULT = PytestRemovedIn8Warning(
+    'pytest now uses argparse. "%default" should be changed to "%(default)s"',
+)
+
+ARGUMENT_TYPE_STR_CHOICE = UnformattedWarning(
+    PytestRemovedIn8Warning,
+    "`type` argument to addoption() is the string {typ!r}."
+    " For choices this is optional and can be omitted, "
+    " but when supplied should be a type (for example `str` or `int`)."
+    " (options: {names})",
+)
+
+ARGUMENT_TYPE_STR = UnformattedWarning(
+    PytestRemovedIn8Warning,
+    "`type` argument to addoption() is the string {typ!r}, "
+    " but when supplied should be a type (for example `str` or `int`)."
+    " (options: {names})",
 )
 
 
-HOOK_LEGACY_MARKING = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "The hook{type} {fullname} uses old-style configuration options (marks or attributes).\n"
-    "Please use the pytest.hook{type}({hook_opts}) decorator instead\n"
-    " to configure the hooks.\n"
-    " See https://docs.pytest.org/en/latest/deprecations.html"
-    "#configuring-hook-specs-impls-using-markers",
+HOOK_LEGACY_PATH_ARG = UnformattedWarning(
+    PytestRemovedIn8Warning,
+    "The ({pylib_path_arg}: py.path.local) argument is deprecated, please use ({pathlib_path_arg}: pathlib.Path)\n"
+    "see https://docs.pytest.org/en/latest/deprecations.html"
+    "#py-path-local-arguments-for-hooks-replaced-with-pathlib-path",
 )
 
-MONKEYPATCH_LEGACY_NAMESPACE_PACKAGES = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "monkeypatch.syspath_prepend() called with pkg_resources legacy namespace packages detected.\n"
-    "Legacy namespace packages (using pkg_resources.declare_namespace) are deprecated.\n"
-    "Please use native namespace packages (PEP 420) instead.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#monkeypatch-fixup-namespace-packages",
+NODE_CTOR_FSPATH_ARG = UnformattedWarning(
+    PytestRemovedIn8Warning,
+    "The (fspath: py.path.local) argument to {node_type_name} is deprecated. "
+    "Please use the (path: pathlib.Path) argument instead.\n"
+    "See https://docs.pytest.org/en/latest/deprecations.html"
+    "#fspath-argument-for-node-constructors-replaced-with-pathlib-path",
 )
 
-PARAMETRIZE_NON_COLLECTION_ITERABLE = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "Passing a non-Collection iterable to parametrize is deprecated.\n"
-    "Test: {nodeid}, argvalues type: {type_name}\n"
-    "Please convert to a list or tuple.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#parametrize-iterators",
+WARNS_NONE_ARG = PytestRemovedIn8Warning(
+    "Passing None has been deprecated.\n"
+    "See https://docs.pytest.org/en/latest/how-to/capture-warnings.html"
+    "#additional-use-cases-of-warnings-in-tests"
+    " for alternatives in common use cases."
 )
 
-CONSOLE_MAIN = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "pytest.console_main() is deprecated and will be removed in pytest 10.\n"
-    "It was never intended for programmatic use; use pytest.main() instead.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#console-main",
+KEYWORD_MSG_ARG = UnformattedWarning(
+    PytestRemovedIn8Warning,
+    "pytest.{func}(msg=...) is now deprecated, use pytest.{func}(reason=...) instead",
 )
 
-CONFIG_INICFG = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "config.inicfg is deprecated, use config.getini() to access configuration values instead.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#config-inicfg",
-)
-
-FIXTURE_GETFIXTUREVALUE_DURING_TEARDOWN = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    'Calling request.getfixturevalue("{argname}") during teardown is deprecated.\n'
-    "Please request the fixture before teardown begins, either by declaring it in the fixture signature "
-    "or by calling request.getfixturevalue() before the fixture yields.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#dynamic-fixture-request-during-teardown",
-)
-
-PASTEBIN = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "The --pastebin option is deprecated. "
-    "The functionality is now available in an external plugin package, pytest-pastebin.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#the-pastebin-option",
-)
-
-INI_STRING_TYPE_NON_STR_VALUE = PytestRemovedIn10Warning(
-    "Passing a value that is not a string to a 'string'-typed ini option is deprecated.\n"
-    "In a future version this will raise a TypeError, matching the behavior of the "
-    "corresponding TOML config path.\n"
-    "If your plugin intentionally accepts non-string values, declare an explicit type "
-    '(e.g. type="args") instead of relying on the implicit string default.'
-)
-
-TOML_NUMERIC_STRING = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "{name} = {value!r} in TOML configuration is deprecated, "
-    "use an integer instead: {name} = {value}\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#toml-numeric-strings",
+INSTANCE_COLLECTOR = PytestRemovedIn8Warning(
+    "The pytest.Instance collector type is deprecated and is no longer used. "
+    "See https://docs.pytest.org/en/latest/deprecations.html#the-pytest-instance-collector",
 )
 
 # You want to make some `__init__` or function "private".
@@ -140,44 +118,6 @@ TOML_NUMERIC_STRING = UnformattedWarning(
 # the warning (possibly error in the future).
 
 
-FIXTURE_BASEID_DEPRECATED = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "Passing baseid to FixtureDef is deprecated. Pass node instead for fixture scoping.",
-)
-
-FIXTURE_NODEID_DEPRECATED = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "Passing nodeid to _register_fixture is deprecated. "
-    "Pass node instead for fixture scoping.",
-)
-
-FIXTUREDEF_HAS_LOCATION_DEPRECATED = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "FixtureDef.has_location is deprecated and will be removed in pytest 10. "
-    "See https://docs.pytest.org/en/stable/deprecations.html#fixturedef-has-location-deprecated",
-)
-
-PARSEFACTORIES_NODEID_DEPRECATED = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "Passing nodeid string to parsefactories is deprecated. "
-    "Use parsefactories(holder=obj, node=node) instead.",
-)
-
-CALLSPEC2_RENAMED = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "_pytest.python.CallSpec2 has been renamed to CallSpec.\n"
-    "The CallSpec2 alias will be removed in pytest 10.\n"
-    "Update imports to use CallSpec instead.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed",
-)
-
-TERMINAL_WRITE_LINE_BYTES = UnformattedWarning(
-    PytestRemovedIn10Warning,
-    "Passing bytes to TerminalReporter.write_line() is deprecated, pass a str instead.\n"
-    "See https://docs.pytest.org/en/stable/deprecations.html#terminalreporter-write-line-bytes",
-)
-
-
 def check_ispytest(ispytest: bool) -> None:
     if not ispytest:
-        warn(PRIVATE.format(), stacklevel=3)
+        warn(PRIVATE, stacklevel=3)

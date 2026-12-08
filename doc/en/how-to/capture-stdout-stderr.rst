@@ -4,26 +4,20 @@
 How to capture stdout/stderr output
 =========================================================
 
-Pytest intercepts stdout and stderr as configured by the :option:`--capture=`
-command-line argument or by using fixtures. The ``--capture=`` flag configures
-reporting, whereas the fixtures offer more granular control and allow
-inspection of output during testing. The reports can be customized with the
-:option:`-r` flag.
-
 Default stdout/stderr/stdin capturing behaviour
 ---------------------------------------------------------
 
 During test execution any output sent to ``stdout`` and ``stderr`` is
 captured.  If a test or a setup method fails its according captured
-output will usually be shown along with the failure traceback. (This
-behavior can be configured by the :option:`--show-capture` command-line option).
+output will usually be shown along with the failure traceback. (this
+behavior can be configured by the ``--show-capture`` command-line option).
 
 In addition, ``stdin`` is set to a "null" object which will
 fail on attempts to read from it because it is rarely desired
 to wait for interactive input when running automated tests.
 
 By default capturing is done by intercepting writes to low level
-file descriptors.  This allows capturing output from simple
+file descriptors.  This allows to capture output from simple
 print statements as well as output from a subprocess started by
 a test.
 
@@ -89,7 +83,7 @@ of the failing function and hide the other one:
 
     $ pytest
     =========================== test session starts ============================
-    platform linux -- Python 3.x.y, pytest-9.x.y, pluggy-1.x.y
+    platform linux -- Python 3.x.y, pytest-7.x.y, pluggy-1.x.y
     rootdir: /home/sweet/project
     collected 2 items
 
@@ -109,21 +103,14 @@ of the failing function and hide the other one:
     FAILED test_module.py::test_func2 - assert False
     ======================= 1 failed, 1 passed in 0.12s ========================
 
-.. _accessing-captured-output:
-
 Accessing captured output from a test function
 ---------------------------------------------------
 
-The :fixture:`capsys`, :fixture:`capteesys`, :fixture:`capsysbinary`, :fixture:`capfd`, and :fixture:`capfdbinary`
-fixtures allow access to ``stdout``/``stderr`` output created during test execution.
-
-Here is an example test function that performs some output related checks:
+The ``capsys``, ``capsysbinary``, ``capfd``, and ``capfdbinary`` fixtures
+allow access to stdout/stderr output created during test execution.  Here is
+an example test function that performs some output related checks:
 
 .. code-block:: python
-
-    # content of test_output.py
-    import sys
-
 
     def test_myoutput(capsys):  # or use "capfd" for fd-level
         print("hello")
@@ -135,36 +122,43 @@ Here is an example test function that performs some output related checks:
         captured = capsys.readouterr()
         assert captured.out == "next\n"
 
-.. code-block:: pytest
-
-    $ pytest -q test_output.py
-    .                                                                    [100%]
-    1 passed in 0.12s
-
 The ``readouterr()`` call snapshots the output so far -
 and capturing will be continued.  After the test
 function finishes the original streams will
-be restored.  Using :fixture:`capsys` this way frees your
+be restored.  Using ``capsys`` this way frees your
 test from having to care about setting/resetting
 output streams and also interacts well with pytest's
 own per-test capturing.
 
-The return value of ``readouterr()`` is a ``namedtuple`` with two attributes, ``out`` and ``err``.
-
-If the code under test writes non-textual data (``bytes``), you can capture this using
-the :fixture:`capsysbinary` fixture which instead returns ``bytes`` from
-the ``readouterr`` method.
-
-If you want to capture at the file descriptor level you can use
-the :fixture:`capfd` fixture which offers the exact
+If you want to capture on filedescriptor level you can use
+the ``capfd`` fixture which offers the exact
 same interface but allows to also capture output from
 libraries or subprocesses that directly write to operating
-system level output streams (FD1 and FD2). Similarly to :fixture:`capsysbinary`, :fixture:`capfdbinary` can be
-used to capture ``bytes`` at the file descriptor level.
+system level output streams (FD1 and FD2).
 
 
-To temporarily disable capture within a test, the capture fixtures
-have a ``disabled()`` method that can be used
+
+The return value from ``readouterr`` changed to a ``namedtuple`` with two attributes, ``out`` and ``err``.
+
+
+
+If the code under test writes non-textual data, you can capture this using
+the ``capsysbinary`` fixture which instead returns ``bytes`` from
+the ``readouterr`` method.
+
+
+
+
+If the code under test writes non-textual data, you can capture this using
+the ``capfdbinary`` fixture which instead returns ``bytes`` from
+the ``readouterr`` method.  The ``capfdbinary`` fixture operates on the
+filedescriptor level.
+
+
+
+
+To temporarily disable capture within a test, both ``capsys``
+and ``capfd`` have a ``disabled()`` method that can be used
 as a context manager, disabling capture inside the ``with`` block:
 
 .. code-block:: python
@@ -174,13 +168,3 @@ as a context manager, disabling capture inside the ``with`` block:
         with capsys.disabled():
             print("output not captured, going directly to sys.stdout")
         print("this output is also captured")
-
-.. note::
-
-   When a capture fixture such as :fixture:`capsys` or :fixture:`capfd` is used,
-   it takes precedence over the global capturing configuration set via
-   command-line options such as ``-s`` or ``--capture=no``.
-
-   This means that output produced within a test using a capture fixture will
-   still be captured and available via ``readouterr()``, even if global capturing
-   is disabled.

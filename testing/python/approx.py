@@ -1,24 +1,18 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
+import operator
 from contextlib import contextmanager
-import datetime
-import decimal
 from decimal import Decimal
 from fractions import Fraction
-from math import inf
-from math import nan
 from math import sqrt
-import operator
 from operator import eq
 from operator import ne
-import re
+from typing import Optional
 
-from _pytest.approx import _recursive_sequence_map
-from _pytest.approx import ApproxScalar
-from _pytest.pytester import Pytester
 import pytest
+from _pytest.pytester import Pytester
+from _pytest.python_api import _recursive_sequence_map
 from pytest import approx
+
+inf, nan = float("inf"), float("nan")
 
 
 @pytest.fixture
@@ -43,7 +37,9 @@ def mocked_doctest_runner(monkeypatch):
     class MyDocTestRunner(doctest.DocTestRunner):
         def report_failure(self, out, test, example, got):
             raise AssertionError(
-                f"'{example.source.strip()}' evaluates to '{got.strip()}', not '{example.want.strip()}'"
+                "'{}' evaluates to '{}', not '{}'".format(
+                    example.source.strip(), got.strip(), example.want.strip()
+                )
             )
 
     return MyDocTestRunner()
@@ -79,7 +75,7 @@ def assert_approx_raises_regex(pytestconfig):
         )
 
         for i, (obtained_line, expected_line) in enumerate(
-            zip(obtained_message, expected_message, strict=True)
+            zip(obtained_message, expected_message)
         ):
             regex = re.compile(expected_line)
             assert regex.match(obtained_line) is not None, (
@@ -93,34 +89,19 @@ def assert_approx_raises_regex(pytestconfig):
     return do_assert
 
 
-SOME_FLOAT = r"[+-]?((?:([0-9]*[.])?[0-9]+(e-?[0-9]+)?)|inf|nan)\s*"
+SOME_FLOAT = r"[+-]?([0-9]*[.])?[0-9]+\s*"
 SOME_INT = r"[0-9]+\s*"
-SOME_TOLERANCE = rf"({SOME_FLOAT}|[+-]?[0-9]+(\.[0-9]+)?[eE][+-]?[0-9]+\s*)"
 
 
 class TestApprox:
     def test_error_messages_native_dtypes(self, assert_approx_raises_regex):
-        # Treat bool exactly.
-        assert_approx_raises_regex(
-            {"a": 1.0, "b": True},
-            {"a": 1.0, "b": False},
-            [
-                "",
-                "  comparison failed. Mismatched elements: 1 / 2:",
-                f"  Max absolute difference: {SOME_FLOAT}",
-                f"  Max relative difference: {SOME_FLOAT}",
-                r"  Index\s+\| Obtained\s+\| Expected",
-                r".*(True|False)\s+",
-            ],
-        )
         assert_approx_raises_regex(
             2.0,
             1.0,
             [
-                "",
                 "  comparison failed",
                 f"  Obtained: {SOME_FLOAT}",
-                f"  Expected: {SOME_FLOAT} ± {SOME_TOLERANCE}",
+                f"  Expected: {SOME_FLOAT} ± {SOME_FLOAT}",
             ],
         )
 
@@ -132,31 +113,12 @@ class TestApprox:
                 "c": 3000000.0,
             },
             [
-                r"",
                 r"  comparison failed. Mismatched elements: 2 / 3:",
                 rf"  Max absolute difference: {SOME_FLOAT}",
                 rf"  Max relative difference: {SOME_FLOAT}",
-                r"  Index \| Obtained\s+\| Expected\s+",
-                rf"  a     \| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_TOLERANCE}",
-                rf"  c     \| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_TOLERANCE}",
-            ],
-        )
-
-        assert_approx_raises_regex(
-            {"a": 1.0, "b": None, "c": None},
-            {
-                "a": None,
-                "b": 1000.0,
-                "c": None,
-            },
-            [
-                r"",
-                r"  comparison failed. Mismatched elements: 2 / 3:",
-                r"  Max absolute difference: -inf",
-                r"  Max relative difference: -inf",
-                r"  Index \| Obtained\s+\| Expected\s+",
-                rf"  a     \| {SOME_FLOAT} \| None",
-                rf"  b     \| None\s+\| {SOME_FLOAT} ± {SOME_FLOAT}",
+                r"  Index \| Obtained\s+\| Expected           ",
+                rf"  a     \| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_FLOAT}",
+                rf"  c     \| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_FLOAT}",
             ],
         )
 
@@ -164,7 +126,6 @@ class TestApprox:
             [1.0, 2.0, 3.0, 4.0],
             [1.0, 3.0, 3.0, 5.0],
             [
-                r"",
                 r"  comparison failed. Mismatched elements: 2 / 4:",
                 rf"  Max absolute difference: {SOME_FLOAT}",
                 rf"  Max relative difference: {SOME_FLOAT}",
@@ -178,7 +139,6 @@ class TestApprox:
             (1, 2.2, 4),
             (1, 3.2, 4),
             [
-                r"",
                 r"  comparison failed. Mismatched elements: 1 / 3:",
                 rf"  Max absolute difference: {SOME_FLOAT}",
                 rf"  Max relative difference: {SOME_FLOAT}",
@@ -192,7 +152,6 @@ class TestApprox:
             [0.0],
             [1.0],
             [
-                r"",
                 r"  comparison failed. Mismatched elements: 1 / 1:",
                 rf"  Max absolute difference: {SOME_FLOAT}",
                 r"  Max relative difference: inf",
@@ -211,7 +170,6 @@ class TestApprox:
             a,
             b,
             [
-                r"",
                 r"  comparison failed. Mismatched elements: 1 / 20:",
                 rf"  Max absolute difference: {SOME_FLOAT}",
                 rf"  Max relative difference: {SOME_FLOAT}",
@@ -234,7 +192,6 @@ class TestApprox:
                 ]
             ),
             [
-                r"",
                 r"  comparison failed. Mismatched elements: 3 / 8:",
                 rf"  Max absolute difference: {SOME_FLOAT}",
                 rf"  Max relative difference: {SOME_FLOAT}",
@@ -250,7 +207,6 @@ class TestApprox:
             np.array([0.0]),
             np.array([1.0]),
             [
-                r"",
                 r"  comparison failed. Mismatched elements: 1 / 1:",
                 rf"  Max absolute difference: {SOME_FLOAT}",
                 r"  Max relative difference: inf",
@@ -268,7 +224,6 @@ class TestApprox:
         message = "\n".join(str(e.value).split("\n")[1:])
         assert message == "\n".join(
             [
-                "  ",
                 "  Impossible to compare arrays with different shapes.",
                 "  Shapes: (2, 1) and (2, 2)",
             ]
@@ -279,7 +234,6 @@ class TestApprox:
         message = "\n".join(str(e.value).split("\n")[1:])
         assert message == "\n".join(
             [
-                "  ",
                 "  Impossible to compare lists with different sizes.",
                 "  Lengths: 2 and 3",
             ]
@@ -293,7 +247,6 @@ class TestApprox:
                 2.0,
                 1.0,
                 [
-                    "",
                     "  comparison failed",
                     f"  Obtained: {SOME_FLOAT}",
                     f"  Expected: {SOME_FLOAT} ± {SOME_FLOAT}",
@@ -307,15 +260,15 @@ class TestApprox:
             a,
             b,
             [
-                r"^  $",
-                r"^  comparison failed. Mismatched elements: 20 / 20:$",
-                rf"^  Max absolute difference: {SOME_FLOAT}$",
-                rf"^  Max relative difference: {SOME_FLOAT}$",
-                r"^  Index \| Obtained\s+\| Expected\s+$",
-                rf"^  \(0,\)\s+\| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_FLOAT}e-{SOME_INT}$",
-                rf"^  \(1,\)\s+\| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_FLOAT}e-{SOME_INT}\.\.\.$",
-                "^  $",
-                r"^  ...Full output truncated, use '-vv' to show$",
+                r"  comparison failed. Mismatched elements: 20 / 20:",
+                rf"  Max absolute difference: {SOME_FLOAT}",
+                rf"  Max relative difference: {SOME_FLOAT}",
+                r"  Index \| Obtained\s+\| Expected",
+                rf"  \(0,\)\s+\| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_FLOAT}",
+                rf"  \(1,\)\s+\| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_FLOAT}",
+                rf"  \(2,\)\s+\| {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_FLOAT}...",
+                "",
+                rf"\s*...Full output truncated \({SOME_INT} lines hidden\), use '-vv' to show",
             ],
             verbosity_level=0,
         )
@@ -324,7 +277,6 @@ class TestApprox:
             a,
             b,
             [
-                r"  ",
                 r"  comparison failed. Mismatched elements: 20 / 20:",
                 rf"  Max absolute difference: {SOME_FLOAT}",
                 rf"  Max relative difference: {SOME_FLOAT}",
@@ -351,11 +303,6 @@ class TestApprox:
             "approx({'b': 2.0 ± 2.0e-06, 'a': 1.0 ± 1.0e-06})",
         )
 
-        assert repr(approx(42, abs=1)) == "42 ± 1"
-        assert repr(approx(5, rel=0.01)) == "5 ± 0.05"
-        assert repr(approx(24000, abs=500)) == "24000 ± 500"
-        assert repr(approx(1500, abs=555)) == "1500 ± 555"
-
     def test_repr_complex_numbers(self):
         assert repr(approx(inf + 1j)) == "(inf+1j)"
         assert repr(approx(1.0j, rel=inf)) == "1j ± inf"
@@ -369,7 +316,7 @@ class TestApprox:
         assert repr(approx(3 + 4 * 1j)) == "(3+4j) ± 5.0e-06 ∠ ±180°"
 
         # absolute tolerance is not scaled
-        assert repr(approx(3.3 + 4.4 * 1j, abs=0.02)) == "(3.3+4.4j) ± 0.02 ∠ ±180°"
+        assert repr(approx(3.3 + 4.4 * 1j, abs=0.02)) == "(3.3+4.4j) ± 2.0e-02 ∠ ±180°"
 
     @pytest.mark.parametrize(
         "value, expected_repr_string",
@@ -393,40 +340,9 @@ class TestApprox:
 
         assert err.match(r"approx\(\) is not supported in a boolean context")
 
-    def test_mixed_sequence(self, assert_approx_raises_regex) -> None:
-        """Approx should work on sequences that also contain non-numbers (#13010)."""
-        assert_approx_raises_regex(
-            [1.1, 2, "word"],
-            [1.0, 2, "different"],
-            [
-                "",
-                r"  comparison failed. Mismatched elements: 2 / 3:",
-                rf"  Max absolute difference: {SOME_FLOAT}",
-                rf"  Max relative difference: {SOME_FLOAT}",
-                r"  Index \| Obtained\s+\| Expected\s+",
-                r"\s*0\s*\|\s*1\.1\s*\|\s*1\.0\s*±\s*1\.0e\-06\s*",
-                r"\s*2\s*\|\s*word\s*\|\s*different\s*",
-            ],
-            verbosity_level=2,
-        )
-        assert_approx_raises_regex(
-            [1.1, 2, "word"],
-            [1.0, 2, "word"],
-            [
-                "",
-                r"  comparison failed. Mismatched elements: 1 / 3:",
-                rf"  Max absolute difference: {SOME_FLOAT}",
-                rf"  Max relative difference: {SOME_FLOAT}",
-                r"  Index \| Obtained\s+\| Expected\s+",
-                r"\s*0\s*\|\s*1\.1\s*\|\s*1\.0\s*±\s*1\.0e\-06\s*",
-            ],
-            verbosity_level=2,
-        )
-        assert [1.1, 2, "word"] == pytest.approx([1.1, 2, "word"])
-
     def test_operator_overloading(self):
         assert 1 == approx(1, rel=1e-6, abs=1e-12)
-        assert not (1 != approx(1, rel=1e-6, abs=1e-12))  # noqa: SIM202
+        assert not (1 != approx(1, rel=1e-6, abs=1e-12))
         assert 10 != approx(1, rel=1e-6, abs=1e-12)
         assert not (10 == approx(1, rel=1e-6, abs=1e-12))
 
@@ -469,7 +385,9 @@ class TestApprox:
             (-1e100, -1e100),
         ],
     )
-    def test_negative_tolerance(self, rel: float | None, abs: float | None) -> None:
+    def test_negative_tolerance(
+        self, rel: Optional[float], abs: Optional[float]
+    ) -> None:
         # Negative tolerances are not allowed.
         with pytest.raises(ValueError):
             1.1 == approx(1, rel, abs)
@@ -618,21 +536,6 @@ class TestApprox:
             assert a != approx(x, rel=Decimal("5e-7"), abs=0)
             assert approx(x, rel=Decimal("5e-6"), abs=0) == a
             assert approx(x, rel=Decimal("5e-7"), abs=0) != a
-            assert approx(x, rel=0, abs=Decimal("5e-3")) == a
-            assert approx(x, rel=0, abs=Decimal("5e-7")) != a
-
-    def test_decimal_outside_float_range(self):
-        """Decimals beyond the float range must not be treated as infinite (#15005)."""
-        expected = Decimal("1e400")
-        actual = Decimal("1.0000001e400")
-        rel = Decimal("1e-6")
-        assert actual == approx(expected, rel=rel)
-        assert actual == approx(expected, abs=rel * expected)
-        assert Decimal("2e400") != approx(expected, rel=rel)
-        # Actual infinities keep behaving as before.
-        assert Decimal("Infinity") == approx(Decimal("Infinity"))
-        assert expected != approx(Decimal("Infinity"))
-        assert Decimal("Infinity") != approx(expected)
 
     def test_fraction(self):
         within_1e6 = [
@@ -658,22 +561,6 @@ class TestApprox:
             assert approx(x, rel=5e-6, abs=0) == a
             assert approx(x, rel=5e-7, abs=0) != a
 
-    def test_expecting_bool(self) -> None:
-        assert True == approx(True)  # noqa: E712
-        assert False == approx(False)  # noqa: E712
-        assert True != approx(False)  # noqa: E712
-        assert True != approx(False, abs=2)  # noqa: E712
-        assert 1 != approx(True)
-
-    def test_expecting_bool_numpy(self) -> None:
-        """Check approx comparing with numpy.bool (#13047)."""
-        np = pytest.importorskip("numpy")
-        assert np.False_ != approx(True)
-        assert np.True_ != approx(False)
-        assert np.True_ == approx(True)
-        assert np.False_ == approx(False)
-        assert np.True_ != approx(False, abs=2)
-
     def test_list(self):
         actual = [1 + 1e-7, 2 + 1e-8]
         expected = [1, 2]
@@ -686,7 +573,7 @@ class TestApprox:
 
     def test_list_decimal(self):
         actual = [Decimal("1.000001"), Decimal("2.000001")]
-        expected = [Decimal(1), Decimal(2)]
+        expected = [Decimal("1"), Decimal("2")]
 
         assert actual == approx(expected)
 
@@ -727,7 +614,7 @@ class TestApprox:
         actual = {"a": Decimal("1.000001"), "b": Decimal("2.000001")}
         # Dictionaries became ordered in python3.6, so switch up the order here
         # to make sure it doesn't matter.
-        expected = {"b": Decimal(2), "a": Decimal(1)}
+        expected = {"b": Decimal("2"), "a": Decimal("1")}
 
         assert actual == approx(expected)
 
@@ -739,35 +626,9 @@ class TestApprox:
     def test_dict_nonnumeric(self):
         assert {"a": 1.0, "b": None} == pytest.approx({"a": 1.0, "b": None})
         assert {"a": 1.0, "b": 1} != pytest.approx({"a": 1.0, "b": None})
-        assert {"a": 1.0, "b": True} != pytest.approx({"a": 1.0, "b": False}, abs=2)
 
     def test_dict_vs_other(self):
         assert 1 != approx({"a": 0})
-
-    def test_dict_for_div_by_zero(self, assert_approx_raises_regex):
-        assert_approx_raises_regex(
-            {"foo": 42.0},
-            {"foo": 0.0},
-            [
-                r"",
-                r"  comparison failed. Mismatched elements: 1 / 1:",
-                rf"  Max absolute difference: {SOME_FLOAT}",
-                r"  Max relative difference: inf",
-                r"  Index \| Obtained\s+\| Expected   ",
-                rf"  foo   | {SOME_FLOAT} \| {SOME_FLOAT} ± {SOME_FLOAT}",
-            ],
-        )
-
-    def test_dict_differing_lengths(self, assert_approx_raises_regex):
-        assert_approx_raises_regex(
-            {"a": 0},
-            {"a": 0, "b": 1},
-            [
-                "  ",
-                r"  Impossible to compare mappings with different sizes\.",
-                r"  Lengths: 2 and 1",
-            ],
-        )
 
     def test_numpy_array(self):
         np = pytest.importorskip("numpy")
@@ -849,13 +710,6 @@ class TestApprox:
             assert op(a, approx(np.array(x)))
             assert op(np.array(a), approx(np.array(x)))
 
-    def test_numpy_actual_not_convertible(self):
-        np = pytest.importorskip("numpy")
-
-        with pytest.raises(TypeError, match=r"cannot compare .* to numpy\.ndarray"):
-            # A ragged nested sequence has no array representation.
-            [[1, 2], [3]] == approx(np.array([[1, 2], [3, 4]]))
-
     def test_numpy_array_wrong_shape(self):
         np = pytest.importorskip("numpy")
 
@@ -864,74 +718,6 @@ class TestApprox:
 
         assert a12 != approx(a21)
         assert a21 != approx(a12)
-
-    @pytest.mark.parametrize(
-        ("values", "offset"),
-        (
-            pytest.param([Decimal("1.0"), Decimal("2.0")], Decimal(5), id="decimal"),
-            pytest.param([1.0, 2.0], 5.0, id="float"),
-            pytest.param([Fraction(1), Fraction(2)], Fraction(5), id="fraction"),
-        ),
-    )
-    def test_numpy_object_dtype(self, values, offset) -> None:
-        """Object arrays hold plain Python objects, which have no item()."""
-        np = pytest.importorskip("numpy")
-
-        expected = np.array(values, dtype=object)
-        assert expected == approx(expected)
-        assert np.array([v + offset for v in values], dtype=object) != approx(expected)
-
-    def test_numpy_array_implicit_conversion(self):
-        np = pytest.importorskip("numpy")
-
-        class ImplicitArray:
-            """Type which is implicitly convertible to a numpy array."""
-
-            def __init__(self, vals):
-                self.vals = vals
-
-            def __array__(self, dtype=None, copy=None):
-                return np.array(self.vals)
-
-        vec1 = ImplicitArray([1.0, 2.0, 3.0])
-        vec2 = ImplicitArray([1.0, 2.0, 4.0])
-        # see issue #12114 for test case
-        assert vec1 != approx(vec2)
-
-    @pytest.mark.parametrize("values", (42, [42, 43], [[42, 43], [44, 45]]))
-    def test_custom_array_unimplemented_flat(self, values) -> None:
-        """Test handling of an array which raises NotImplementedError from
-        `flat`, as is done by JAX (#15284)."""
-        np = pytest.importorskip("numpy")
-
-        class CustomArray:
-            def __init__(self, values, /):
-                self.values = values
-                self.array_conversions = 0
-
-            def __array__(self, dtype=None, copy=None):
-                self.array_conversions += 1
-                return np.array(self.values, dtype=dtype, copy=copy)
-
-            def __getitem__(self, _):
-                raise AssertionError("Should not be called")  # pragma: no cover
-
-            def __len__(self):
-                raise AssertionError("Should not be called")  # pragma: no cover
-
-            @property
-            def flat(self):
-                raise NotImplementedError("this class does not provide .flat")
-
-        actual = np.array(values)
-        expected = CustomArray(values)
-
-        assert actual == approx(expected, rel=1e-3)
-        assert expected.array_conversions == 1
-        assert actual + 1e-4 == approx(expected, rel=1e-3)
-        assert expected.array_conversions == 2
-        assert actual + 1 != approx(expected, rel=1e-3)
-        assert expected.array_conversions == 3
 
     def test_numpy_array_protocol(self):
         """
@@ -995,14 +781,7 @@ class TestApprox:
         "x, name",
         [
             pytest.param([[1]], "data structures", id="nested-list"),
-            pytest.param([(1,)], "data structures", id="list-of-tuple"),
-            pytest.param([{1}], "data structures", id="list-of-set"),
-            pytest.param([{"key": 1}], "data structures", id="list-of-dict"),
-            pytest.param(({"key": 1},), "data structures", id="tuple-of-dict"),
             pytest.param({"key": {"key": 1}}, "dictionaries", id="nested-dict"),
-            pytest.param({"key": [1]}, "dictionaries", id="dict-of-list"),
-            pytest.param({"key": (1,)}, "dictionaries", id="dict-of-tuple"),
-            pytest.param({"key": {1}}, "dictionaries", id="dict-of-set"),
         ],
     )
     def test_expected_value_type_error(self, x, name):
@@ -1013,56 +792,16 @@ class TestApprox:
             approx(x)
 
     @pytest.mark.parametrize(
-        "expected, actual",
-        [
-            pytest.param([{"key": 1.0}], [{"key": 1.0 + 1e-9}], id="list-of-dict"),
-            pytest.param({"key": [1.0]}, {"key": [1.0 + 1e-9]}, id="dict-of-list"),
-            pytest.param([(1.0,)], [(1.0 + 1e-9,)], id="list-of-tuple"),
-            pytest.param(({1.0},), ({1.0 + 1e-9},), id="tuple-of-set"),
-        ],
-    )
-    def test_mixed_nested_containers_raise_instead_of_comparing_unequal(
-        self, expected, actual
-    ):
-        """A nested container of a different type used to slip past the check.
-
-        It was then compared as a leaf, so these all returned ``False``
-        despite being well inside the default tolerance, silently ignoring
-        it rather than reporting that nesting is unsupported (#10210).
-        """
-        with pytest.raises(TypeError, match=r"pytest.approx\(\) does not support"):
-            actual == approx(expected)
-
-    @pytest.mark.parametrize(
         "x",
         [
             pytest.param(None),
             pytest.param("string"),
             pytest.param(["string"], id="nested-str"),
             pytest.param({"key": "string"}, id="dict-with-string"),
-            pytest.param([b"bytes"], id="nested-bytes"),
-            pytest.param({"key": b"bytes"}, id="dict-with-bytes"),
         ],
     )
-    @pytest.mark.parametrize(
-        "tolerance",
-        [{}, {"rel": 1e-6}, {"abs": 1e-12}, {"rel": 1e-6, "abs": 1e-12}],
-        ids=["default", "rel", "abs", "rel-abs"],
-    )
-    def test_nonnumeric_okay_if_equal(self, x, tolerance) -> None:
-        """An explicit tolerance does not apply to non-numeric values (#15412)."""
-        assert x == approx(x, **tolerance)
-
-    def test_mixed_nonnumeric_with_explicit_rel(self) -> None:
-        """Numbers next to non-numbers still honor an explicit rel (#15412)."""
-        expected = approx([1.0, None], rel=1e-6)
-        assert [1.0, None] == expected
-        assert [1.0000005, None] == expected
-        assert [1.00001, None] != expected
-        assert [1.0, 0] != expected
-        expected_map = approx({"a": 1.0, "b": "x"}, rel=1e-6)
-        assert {"a": 1.0000005, "b": "x"} == expected_map
-        assert {"a": 1.00001, "b": "x"} != expected_map
+    def test_nonnumeric_okay_if_equal(self, x):
+        assert x == approx(x)
 
     @pytest.mark.parametrize(
         "x",
@@ -1073,7 +812,7 @@ class TestApprox:
         ],
     )
     def test_nonnumeric_false_if_unequal(self, x):
-        """For non-numeric types, x != pytest.approx(y) reduces to x != y"""
+        """For nonnumeric types, x != pytest.approx(y) reduces to x != y"""
         assert "ab" != approx("abc")
         assert ["ab"] != approx(["abc"])
         # in particular, both of these should return False
@@ -1149,637 +888,10 @@ class TestApprox:
         expected_repr = "approx([1 ± 1.0e-06, 2 ± 2.0e-06, 3 ± 3.0e-06, 4 ± 4.0e-06])"
         assert repr(approx(expected)) == expected_repr
 
-    def test_decimal_approx_repr(self, monkeypatch) -> None:
-        monkeypatch.setitem(decimal.getcontext().traps, decimal.FloatOperation, True)
-        approx_obj = pytest.approx(decimal.Decimal("2.60"))
-        assert decimal.Decimal("2.600001") == approx_obj
-        # Building the repr must not touch a float either (#13530); asserting
-        # only the comparison above is what let #15006 slip through.
-        assert repr(approx_obj) == "2.60 ± 2.6e-6"
-
-    def test_decimal_approx_float_rel(self) -> None:
-        with pytest.warns(pytest.PytestApproxDecimalToleranceWarning):
-            approx_obj = pytest.approx(decimal.Decimal("2.60"), rel=0.01)
-        assert decimal.Decimal("2.600001") == approx_obj
-        assert repr(approx_obj) == "2.60 ± 2.6e-2"
-
-    def test_decimal_approx_float_abs(self) -> None:
-        with pytest.warns(pytest.PytestApproxDecimalToleranceWarning):
-            approx_obj = pytest.approx(decimal.Decimal("2.60"), abs=0.01)
-        assert decimal.Decimal("2.600001") == approx_obj
-        assert repr(approx_obj) == "2.60 ± 1.0e-2"
-
-    @pytest.mark.parametrize(
-        ("expected", "kwargs"),
-        (
-            pytest.param(Decimal("2.60"), {"rel": 0.01}, id="scalar-rel"),
-            pytest.param(Decimal("2.60"), {"abs": 0.01}, id="scalar-abs"),
-            pytest.param([Decimal("2.60")], {"rel": 0.01}, id="sequence"),
-            pytest.param({"a": Decimal("2.60")}, {"rel": 0.01}, id="mapping"),
-        ),
-    )
-    def test_inexact_float_tolerance_warns(self, expected, kwargs) -> None:
-        """A float tolerance is widened to its exact binary value (#15006)."""
-        name = next(iter(kwargs))
-        with pytest.warns(
-            pytest.PytestApproxDecimalToleranceWarning,
-            match=rf"{name}=0\.01 cannot be represented exactly",
-        ):
-            approx(expected, **kwargs)
-
-    @pytest.mark.parametrize(
-        ("expected", "kwargs"),
-        (
-            pytest.param(2.60, {"rel": 0.01}, id="float-expected"),
-            pytest.param([1.0, 2.0], {"rel": 0.01}, id="float-sequence"),
-            pytest.param(Decimal("2.60"), {}, id="no-tolerance"),
-            pytest.param(Decimal("2.60"), {"rel": Decimal("0.01")}, id="decimal-rel"),
-            pytest.param(Decimal("2.60"), {"rel": 0.5}, id="exactly-representable"),
-            pytest.param(Decimal("2.60"), {"rel": 1}, id="int-rel"),
-        ),
-    )
-    def test_exact_tolerance_does_not_warn(self, expected, kwargs, recwarn) -> None:
-        approx(expected, **kwargs)
-        assert not [
-            w
-            for w in recwarn
-            if issubclass(w.category, pytest.PytestApproxDecimalToleranceWarning)
-        ]
-
-    def test_inexact_float_tolerance_warns_once_at_the_call_site(
-        self, pytester: Pytester
-    ) -> None:
-        """The warning must point at the user's line, not into approx itself."""
-        pytester.makepyfile(
-            """
-            from decimal import Decimal
-            import pytest
-
-            def test_seq():
-                values = [Decimal(i) for i in range(20)]
-                assert values == pytest.approx(values, rel=0.01)
-            """
-        )
-        result = pytester.runpytest("-Wdefault")
-        result.assert_outcomes(passed=1, warnings=1)
-        result.stdout.fnmatch_lines(
-            ["*:6: PytestApproxDecimalToleranceWarning: rel=0.01 *"]
-        )
-
-    @pytest.mark.parametrize(
-        ("kwargs", "expected_repr"),
-        (
-            ({}, "2.60 ± 2.6e-6"),
-            ({"rel": Decimal("1e-6")}, "2.60 ± 2.6e-6"),
-            ({"rel": Decimal("0.01")}, "2.60 ± 2.6e-2"),
-            ({"abs": Decimal("0.01")}, "2.60 ± 1.0e-2"),
-            ({"rel": Decimal("0.01"), "abs": Decimal(1)}, "2.60 ± 1.0e+0"),
-        ),
-    )
-    def test_decimal_repr_shows_effective_tolerance(
-        self, kwargs, expected_repr
-    ) -> None:
-        """The ± value is the band actually compared against, not ``rel`` (#15006)."""
-        approx_obj = approx(Decimal("2.60"), **kwargs)
-        assert isinstance(approx_obj, ApproxScalar)
-        assert repr(approx_obj) == expected_repr
-        assert Decimal("2.60") + approx_obj.tolerance == approx_obj
-
-    def test_decimal_repr_outside_float_range(self) -> None:
-        """Reprs must not go through float() any more than comparisons do (#15005)."""
-        assert (
-            repr(approx(Decimal("1e400"), rel=Decimal("1e-6"))) == "1E+400 ± 1.0e+394"
-        )
-        assert repr(approx(Decimal("1e-400"))) == "1E-400 ± 1.0e-12"
-
-    def test_decimal_repr_nan_and_infinity(self) -> None:
-        # Infinity is not compared using a tolerance, so none is shown.
-        assert repr(approx(Decimal("Infinity"))) == "Infinity"
-        # A NaN expected value has no sensible tolerance, as for float("nan").
-        assert repr(approx(Decimal("NaN"))) == "NaN ± ???"
-        assert repr(approx(nan)) == "nan ± ???"
-
-    @pytest.mark.parametrize(
-        ("other", "expected", "wanted"),
-        (
-            pytest.param(
-                [Decimal(1), Decimal(2)],
-                [Decimal(1), Decimal(9)],
-                ["Max absolute difference: 7", "Max relative difference: 3.5"],
-                id="sequence",
-            ),
-            pytest.param(
-                [Decimal(0)],
-                [Decimal(1)],
-                ["Max absolute difference: 1", "Max relative difference: inf"],
-                id="sequence-divide-by-zero",
-            ),
-            pytest.param(
-                {"a": Decimal(1)},
-                {"a": Decimal(9)},
-                [
-                    "Max absolute difference: 8",
-                    "Max relative difference: 0.8888888888888888888888888889",
-                ],
-                id="mapping",
-            ),
-            pytest.param(
-                {"a": Decimal(9)},
-                {"a": Decimal(0)},
-                ["Max absolute difference: 9", "Max relative difference: inf"],
-                id="mapping-divide-by-zero",
-            ),
-        ),
-    )
-    def test_decimal_repr_compare_is_float_free(
-        self, monkeypatch, other, expected, wanted
-    ) -> None:
-        """The failure message must not mix Decimals with float sentinels.
-
-        The sequence variant used to report ``-inf`` here, because
-        decimal.FloatOperation subclasses TypeError and was swallowed by the
-        handler meant for non-numbers.
-        """
-        monkeypatch.setitem(decimal.getcontext().traps, decimal.FloatOperation, True)
-        explanation = approx(expected)._repr_compare(other)
-        assert explanation[1:3] == wanted
-
-    def test_mapping_relative_diff_undefined(self) -> None:
-        """A zero expected value that does not compare equal to 0.
-
-        timedelta(0) != 0, so the divide-by-zero guard does not catch it and
-        the relative difference stays unknown.
-        """
-        explanation = approx({"a": datetime.timedelta(0)}, rel=0.01)._repr_compare(
-            {"a": datetime.timedelta(seconds=1)}
-        )
-        assert explanation[1:3] == [
-            "Max absolute difference: 0:00:01",
-            "Max relative difference: -inf",
-        ]
-
-    def test_mixed_decimal_and_float_sequence_does_not_hide_float_operation(
-        self, monkeypatch
-    ) -> None:
-        """Comparing the running maximum can still mix a Decimal with a float.
-
-        decimal.FloatOperation subclasses TypeError, so without the explicit
-        re-raise it would be swallowed as a non-number and the reported maximum
-        would silently be the smaller of the two differences.
-        """
-        expected = [Decimal(9), 9.0]
-        other = [Decimal(1), 2.0]
-        assert approx(expected)._repr_compare(other)[1] == "Max absolute difference: 8"
-
-        monkeypatch.setitem(decimal.getcontext().traps, decimal.FloatOperation, True)
-        with pytest.raises(decimal.FloatOperation):
-            approx(expected)._repr_compare(other)
-
-    def test_decimal_nan_tolerance_raises_value_error(self) -> None:
-        """A Decimal NaN tolerance must not escape as decimal.InvalidOperation."""
-        nan_abs = approx(Decimal(1), abs=Decimal("NaN"))
-        assert isinstance(nan_abs, ApproxScalar)
-        with pytest.raises(ValueError, match="absolute tolerance can't be NaN"):
-            _ = nan_abs.tolerance
-
-        nan_rel = approx(Decimal(1), rel=Decimal("NaN"))
-        assert isinstance(nan_rel, ApproxScalar)
-        with pytest.raises(ValueError, match="relative tolerance can't be NaN"):
-            _ = nan_rel.tolerance
-
     def test_allow_ordered_sequences_only(self) -> None:
         """pytest.approx() should raise an error on unordered sequences (#9692)."""
         with pytest.raises(TypeError, match="only supports ordered sequences"):
             assert {1, 2, 3} == approx({1, 2, 3})
-
-    def test_strange_sequence(self):
-        """https://github.com/pytest-dev/pytest/issues/11797"""
-        a = MyVec3(1, 2, 3)
-        b = MyVec3(0, 1, 2)
-
-        # this would trigger the error inside the test
-        pytest.approx(a, abs=0.5)._repr_compare(b)
-
-        assert b == pytest.approx(a, abs=2)
-        assert b != pytest.approx(a, abs=0.5)
-
-    def test_approx_dicts_with_mismatch_on_keys(self) -> None:
-        """https://github.com/pytest-dev/pytest/issues/13816"""
-        expected = {"a": 1, "b": 3}
-        actual = {"a": 1, "c": 3}
-
-        with pytest.raises(
-            AssertionError,
-            match=re.escape(
-                "comparison failed.\n  Mappings has different keys: "
-                "expected dict_keys(['a', 'b']) but got dict_keys(['a', 'c'])"
-            ),
-        ):
-            assert actual == approx(expected)
-
-    def test_approx_on_unordered_mapping_with_mismatch(
-        self, pytester: Pytester
-    ) -> None:
-        """https://github.com/pytest-dev/pytest/issues/12444"""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            def test_approx_on_unordered_mapping_with_mismatch():
-                expected = {"a": 1, "b": 2, "c": 3, "d": 4}
-                actual = {"d": 4, "c": 5, "a": 8, "b": 2}
-                assert actual == pytest.approx(expected)
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(failed=1)
-        result.stdout.fnmatch_lines(
-            [
-                "*comparison failed.**Mismatched elements: 2 / 4:*",
-                "*Max absolute difference: 7*",
-                "*Index | Obtained | Expected *",
-                "* a * | 8 * | 1 *",
-                "* c * | 5 * | 3 *",
-            ]
-        )
-
-    def test_approx_on_unordered_mapping_matching(self, pytester: Pytester) -> None:
-        """https://github.com/pytest-dev/pytest/issues/12444"""
-        pytester.makepyfile(
-            """
-            import pytest
-            def test_approx_on_unordered_mapping_matching():
-                expected = {"a": 1, "b": 2, "c": 3, "d": 4}
-                actual = {"d": 4, "c": 3, "a": 1, "b": 2}
-                assert actual == pytest.approx(expected)
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1)
-
-    def test_assertion_rewriting_works_with_approx_on_lhs(
-        self, pytestconfig: pytest.Config
-    ) -> None:
-        """Assertion rewriting works also when approx() is on the left-hand side."""
-        with temporary_verbosity(pytestconfig, verbosity=0):
-            with pytest.raises(AssertionError) as e:
-                assert pytest.approx(1) == 2
-        obtained_message = str(e.value).splitlines()[-2:]
-        assert obtained_message == [
-            "  Obtained: 2",
-            "  Expected: 1 ± 1.0e-06",
-        ]
-
-    def test_scalar_rel_type_validation(self) -> None:
-        with pytest.raises(
-            TypeError, match=r"relative tolerance for a scalar value must"
-        ):
-            pytest.approx(0, rel=datetime.timedelta(1))
-
-    def test_scalar_abs_type_validation(self) -> None:
-        with pytest.raises(
-            TypeError, match=r"absolute tolerance for a scalar value must"
-        ):
-            pytest.approx(0, abs=datetime.timedelta(1))
-
-
-class TestApproxDatetime:
-    """Tests for datetime/timedelta support in approx (issue #8395)."""
-
-    def test_datetime_exactly_equal(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt = datetime(2024, 1, 1, 12, 0, 0)
-        assert dt == approx(dt, abs=timedelta(seconds=1))
-
-    def test_datetime_within_tolerance(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt1 = datetime(2024, 1, 1, 12, 0, 0)
-        dt2 = datetime(2024, 1, 1, 12, 0, 0, 500000)  # +0.5s
-        assert dt1 == approx(dt2, abs=timedelta(seconds=1))
-
-    def test_datetime_outside_tolerance(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt1 = datetime(2024, 1, 1, 12, 0, 0)
-        dt2 = datetime(2024, 1, 1, 12, 0, 2)  # +2s
-        assert dt1 != approx(dt2, abs=timedelta(seconds=1))
-
-    def test_datetime_negative_difference(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt1 = datetime(2024, 1, 1, 12, 0, 1)
-        dt2 = datetime(2024, 1, 1, 12, 0, 0)  # dt2 < dt1
-        assert dt1 == approx(dt2, abs=timedelta(seconds=2))
-        assert dt1 != approx(dt2, abs=timedelta(milliseconds=500))
-
-    def test_timedelta_within_tolerance(self):
-        from datetime import timedelta
-
-        td1 = timedelta(seconds=100)
-        td2 = timedelta(seconds=100.5)
-        assert td1 == approx(td2, abs=timedelta(seconds=1))
-
-    def test_timedelta_outside_tolerance(self):
-        from datetime import timedelta
-
-        td1 = timedelta(seconds=100)
-        td2 = timedelta(seconds=102)
-        assert td1 != approx(td2, abs=timedelta(seconds=1))
-
-    def test_timedelta_rel_within_tolerance(self):
-        from datetime import timedelta
-
-        td1 = timedelta(seconds=100)
-        td2 = timedelta(seconds=100.5)
-        assert td1 == approx(td2, rel=0.01)
-
-    def test_timedelta_rel_outside_tolerance(self):
-        from datetime import timedelta
-
-        td1 = timedelta(seconds=100)
-        td2 = timedelta(seconds=102)
-        assert td1 != approx(td2, rel=0.01)
-
-    def test_requires_tolerance(self):
-        from datetime import datetime
-
-        with pytest.raises(TypeError, match="requires an explicit tolerance"):
-            approx(datetime(2024, 1, 1))
-
-    def test_datetime_rejects_rel(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        with pytest.raises(TypeError, match="does not support relative tolerance"):
-            approx(datetime(2024, 1, 1), rel=0.1, abs=timedelta(seconds=1))
-
-        with pytest.raises(TypeError, match="does not support relative tolerance"):
-            approx(datetime(2024, 1, 1), rel=timedelta(seconds=1))
-
-    def test_abs_must_be_timedelta(self):
-        from datetime import datetime
-
-        with pytest.raises(TypeError, match="must be a timedelta"):
-            approx(datetime(2024, 1, 1), abs=1.0)
-
-    def test_timedelta_rel_must_be_number(self):
-        from datetime import timedelta
-
-        with pytest.raises(TypeError, match="must be a number"):
-            approx(timedelta(seconds=1), rel=timedelta(seconds=1))
-
-    def test_timedelta_rel_must_be_non_negative(self):
-        from datetime import timedelta
-
-        with pytest.raises(ValueError, match="relative tolerance can't be negative"):
-            approx(timedelta(seconds=1), rel=-0.1)
-
-    def test_timedelta_rel_must_not_be_nan(self):
-        from datetime import timedelta
-
-        with pytest.raises(ValueError, match="relative tolerance can't be NaN"):
-            approx(timedelta(seconds=1), rel=float("nan"))
-
-    def test_timedelta_rel_must_not_be_infinite(self):
-        from datetime import timedelta
-
-        with pytest.raises(ValueError, match="relative tolerance can't be infinite"):
-            approx(timedelta(seconds=1), rel=inf)
-
-    def test_timedelta_abs_must_be_non_negative(self):
-        from datetime import timedelta
-
-        with pytest.raises(ValueError, match="absolute tolerance can't be negative"):
-            approx(timedelta(seconds=1), abs=timedelta(seconds=-1))
-
-    def test_timedelta_rel_with_abs(self):
-        from datetime import timedelta
-
-        # rel=0.05 gives 5s tolerance, abs=timedelta(seconds=1) gives 1s.
-        # max(1s, 5s) = 5s tolerance.
-        td1 = timedelta(seconds=100)
-        td2 = timedelta(seconds=104)
-        assert td1 == approx(td2, rel=0.05, abs=timedelta(seconds=1))
-
-    def test_timedelta_rel_zero(self):
-        from datetime import timedelta
-
-        # rel=0 means exact match required (0 * expected = 0)
-        td1 = timedelta(seconds=100)
-        assert td1 == approx(td1, rel=0.0, abs=timedelta(seconds=0))
-        assert td1 != approx(timedelta(seconds=101), rel=0.0, abs=timedelta(seconds=0))
-
-    def test_timedelta_rel_scales_with_expected(self):
-        from datetime import timedelta
-
-        # Same rel=0.1, but different expected values.
-        # 10% of 100s = 10s, 10% of 200s = 20s.
-        assert timedelta(seconds=109) == approx(timedelta(seconds=100), rel=0.1)
-        assert timedelta(seconds=218) == approx(timedelta(seconds=200), rel=0.1)
-        # 11s is > 10% of 100s, but < 10% of 200s
-        assert timedelta(seconds=111) != approx(timedelta(seconds=100), rel=0.1)
-        assert timedelta(seconds=211) == approx(timedelta(seconds=200), rel=0.1)
-
-    def test_rejects_nan_ok(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        with pytest.raises(TypeError, match="does not support nan_ok"):
-            approx(datetime(2024, 1, 1), abs=timedelta(seconds=1), nan_ok=True)
-
-    def test_datetime_repr(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt = datetime(2024, 1, 1, 12, 0, 0)
-        result = repr(approx(dt, abs=timedelta(seconds=1)))
-        assert "2024-01-01 12:00:00" in result
-        assert "0:00:01" in result
-
-    def test_timedelta_repr(self):
-        from datetime import timedelta
-
-        td = timedelta(seconds=100)
-        result = repr(approx(td, abs=timedelta(seconds=1)))
-        assert "0:01:40" in result  # 100 seconds
-        assert "0:00:01" in result  # 1 second tolerance
-
-    def test_datetime_symmetry(self):
-        """Approx comparison should work on both sides of ==."""
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt1 = datetime(2024, 1, 1, 12, 0, 0)
-        dt2 = datetime(2024, 1, 1, 12, 0, 0, 500000)
-        tol = timedelta(seconds=1)
-        assert dt1 == approx(dt2, abs=tol)
-        assert approx(dt2, abs=tol) == dt1
-
-    def test_datetime_ne_operator(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt1 = datetime(2024, 1, 1, 12, 0, 0)
-        dt2 = datetime(2024, 1, 1, 12, 0, 5)
-        tol = timedelta(seconds=1)
-        assert dt1 != approx(dt2, abs=tol)
-        assert not (dt1 == approx(dt2, abs=tol))
-
-    def test_datetime_with_timezone(self):
-        from datetime import datetime
-        from datetime import timedelta
-        from datetime import timezone
-
-        tz = timezone.utc
-        dt1 = datetime(2024, 1, 1, 12, 0, 0, tzinfo=tz)
-        dt2 = datetime(2024, 1, 1, 12, 0, 0, 500000, tzinfo=tz)
-        assert dt1 == approx(dt2, abs=timedelta(seconds=1))
-
-    def test_datetime_error_message(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt1 = datetime(2024, 1, 1, 12, 0, 0)
-        dt2 = datetime(2024, 1, 1, 12, 0, 5)  # 5 seconds off
-        with pytest.raises(AssertionError, match="comparison failed"):
-            assert dt1 == approx(dt2, abs=timedelta(seconds=1))
-
-    def test_timedelta_zero(self):
-        from datetime import timedelta
-
-        td1 = timedelta(seconds=0)
-        td2 = timedelta(seconds=0)
-        assert td1 == approx(td2, abs=timedelta(seconds=1))
-
-    def test_datetime_boundary_exact(self):
-        """Test that values exactly at the tolerance boundary are equal."""
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt1 = datetime(2024, 1, 1, 12, 0, 0)
-        dt2 = datetime(2024, 1, 1, 12, 0, 1)  # exactly 1 second
-        assert dt1 == approx(dt2, abs=timedelta(seconds=1))
-
-    def test_datetime_microsecond_tolerance(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt1 = datetime(2024, 1, 1, 12, 0, 0, 0)
-        dt2 = datetime(2024, 1, 1, 12, 0, 0, 100)  # +100 microseconds
-        assert dt1 == approx(dt2, abs=timedelta(microseconds=200))
-        assert dt1 != approx(dt2, abs=timedelta(microseconds=50))
-
-    def test_bool_context_raises(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        with pytest.raises(AssertionError, match="boolean context"):
-            bool(approx(datetime(2024, 1, 1), abs=timedelta(seconds=1)))
-
-    def test_wrong_type_comparison(self):
-        """Comparing a datetime approx with a non-datetime should return False."""
-        from datetime import datetime
-        from datetime import timedelta
-
-        assert 42 != approx(datetime(2024, 1, 1), abs=timedelta(seconds=1))
-        assert "string" != approx(datetime(2024, 1, 1), abs=timedelta(seconds=1))
-
-    def test_yield_comparisons(self):
-        """Test that _yield_comparisons yields (actual, expected) pairs."""
-        from datetime import datetime
-        from datetime import timedelta
-
-        dt = datetime(2024, 1, 1, 12, 0, 0)
-        a = approx(dt, abs=timedelta(seconds=1))
-        actual = datetime(2024, 1, 1, 12, 0, 0, 500000)
-        pairs = list(a._yield_comparisons(actual))
-        assert pairs == [(actual, dt)]
-
-    def test_repr_compare_with_incompatible_type(self):
-        """_repr_compare handles TypeError when actual is not a datetime."""
-        from datetime import datetime
-        from datetime import timedelta
-
-        a = approx(datetime(2024, 1, 1), abs=timedelta(seconds=1))
-        result = a._repr_compare("not a datetime")
-        assert "comparison failed" in result[0]
-        assert "N/A" in result[3]
-
-    def test_timedelta_in_sequence(self):
-        from datetime import timedelta
-
-        assert [timedelta(seconds=105)] == approx([timedelta(seconds=100)], rel=0.05)
-        assert [timedelta(seconds=110)] != approx([timedelta(seconds=100)], rel=0.05)
-        assert [timedelta(seconds=105)] == approx(
-            [timedelta(seconds=100)], abs=timedelta(seconds=10)
-        )
-
-    def test_timedelta_in_mapping(self):
-        from datetime import timedelta
-
-        assert {"x": timedelta(seconds=105)} == approx(
-            {"x": timedelta(seconds=100)}, rel=0.05
-        )
-        assert {"x": timedelta(seconds=110)} != approx(
-            {"x": timedelta(seconds=100)}, rel=0.05
-        )
-        assert {"x": timedelta(seconds=105)} == approx(
-            {"x": timedelta(seconds=100)}, abs=timedelta(seconds=10)
-        )
-
-    def test_datetime_in_sequence(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        assert [datetime(2024, 1, 1, 12, 0, 0, 500_000)] == approx(
-            [datetime(2024, 1, 1, 12, 0, 0)], abs=timedelta(seconds=1)
-        )
-        assert [datetime(2024, 1, 1, 12, 0, 5)] != approx(
-            [datetime(2024, 1, 1, 12, 0, 0)], abs=timedelta(seconds=1)
-        )
-
-    def test_datetime_in_mapping(self):
-        from datetime import datetime
-        from datetime import timedelta
-
-        assert {"t": datetime(2024, 1, 1, 12, 0, 0, 500_000)} == approx(
-            {"t": datetime(2024, 1, 1, 12, 0, 0)}, abs=timedelta(seconds=1)
-        )
-        assert {"t": datetime(2024, 1, 1, 12, 0, 5)} != approx(
-            {"t": datetime(2024, 1, 1, 12, 0, 0)}, abs=timedelta(seconds=1)
-        )
-
-
-class MyVec3:  # incomplete
-    """sequence like"""
-
-    _x: int
-    _y: int
-    _z: int
-
-    def __init__(self, x: int, y: int, z: int):
-        self._x, self._y, self._z = x, y, z
-
-    def __repr__(self) -> str:
-        return f"<MyVec3 {self._x} {self._y} {self._z}>"
-
-    def __len__(self) -> int:
-        return 3
-
-    def __getitem__(self, key: int) -> int:
-        if key == 0:
-            return self._x
-        if key == 1:
-            return self._y
-        if key == 2:
-            return self._z
-        raise IndexError(key)
 
 
 class TestRecursiveSequenceMap:
@@ -1803,11 +915,8 @@ class TestRecursiveSequenceMap:
         ]
 
     def test_map_over_mixed_sequence(self):
-        assert _recursive_sequence_map(sqrt, [4, (25, 64), [49]]) == [
+        assert _recursive_sequence_map(sqrt, [4, (25, 64), [(49)]]) == [
             2,
             (5, 8),
-            [7],
+            [(7)],
         ]
-
-    def test_map_over_sequence_like(self):
-        assert _recursive_sequence_map(int, MyVec3(1, 2, 3)) == [1, 2, 3]

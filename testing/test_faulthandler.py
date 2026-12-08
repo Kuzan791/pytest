@@ -1,12 +1,8 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import io
-import os
 import sys
 
-from _pytest.pytester import Pytester
 import pytest
+from _pytest.pytester import Pytester
 
 
 def test_enabled(pytester: Pytester) -> None:
@@ -72,18 +68,11 @@ def test_disabled(pytester: Pytester) -> None:
     assert result.ret == 0
 
 
-@pytest.mark.keep_ci_var
 @pytest.mark.parametrize(
     "enabled",
     [
         pytest.param(
-            True,
-            marks=pytest.mark.skipif(
-                bool(os.environ.get("CI"))
-                and sys.platform == "linux"
-                and sys.version_info >= (3, 14),
-                reason="sometimes crashes on CI because of truncated outputs (#7022)",
-            ),
+            True, marks=pytest.mark.skip(reason="sometimes crashes on CI (#7022)")
         ),
         False,
     ],
@@ -111,65 +100,11 @@ def test_timeout(pytester: Pytester, enabled: bool) -> None:
     result = pytester.runpytest_subprocess(*args)
     tb_output = "most recent call first"
     if enabled:
-        result.stderr.fnmatch_lines([f"*{tb_output}*"])
+        result.stderr.fnmatch_lines(["*%s*" % tb_output])
     else:
         assert tb_output not in result.stderr.str()
     result.stdout.fnmatch_lines(["*1 passed*"])
     assert result.ret == 0
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"), [(5, 5), (0.01, 0.01), ('"0.01"', "0.01")]
-)
-def test_timeout_toml(
-    pytester: Pytester, value: float | str, expected: float | str
-) -> None:
-    """The timeout accepts native TOML numbers and strings."""
-    pytester.maketoml(
-        f"""
-        [pytest]
-        faulthandler_timeout = {value}
-        """
-    )
-    config = pytester.parseconfig()
-    assert config.getini("faulthandler_timeout") == expected
-
-
-@pytest.mark.keep_ci_var
-@pytest.mark.skipif(
-    "CI" in os.environ and sys.platform == "linux" and sys.version_info >= (3, 14),
-    reason="sometimes crashes on CI because of truncated outputs (#7022)",
-)
-@pytest.mark.parametrize("exit_on_timeout", [True, False])
-def test_timeout_and_exit(pytester: Pytester, exit_on_timeout: bool) -> None:
-    """Test option to force exit pytest process after a certain timeout."""
-    pytester.makepyfile(
-        """
-    import os, time
-    def test_long_sleep_and_raise():
-        time.sleep(1 if "CI" in os.environ else 0.1)
-        raise AssertionError(
-            "This test should have been interrupted before reaching this point."
-        )
-    """
-    )
-    pytester.makeini(
-        f"""
-        [pytest]
-        faulthandler_timeout = 0.01
-        faulthandler_exit_on_timeout = {"true" if exit_on_timeout else "false"}
-        """
-    )
-    result = pytester.runpytest_subprocess()
-    tb_output = "most recent call first"
-    result.stderr.fnmatch_lines([f"*{tb_output}*"])
-    if exit_on_timeout:
-        result.stdout.no_fnmatch_line("*1 failed*")
-        result.stdout.no_fnmatch_line("*AssertionError*")
-    else:
-        result.stdout.fnmatch_lines(["*1 failed*"])
-        result.stdout.fnmatch_lines(["*AssertionError*"])
-    assert result.ret == 1
 
 
 @pytest.mark.parametrize("hook_name", ["pytest_enter_pdb", "pytest_exception_interact"])
@@ -178,7 +113,6 @@ def test_cancel_timeout_on_hook(monkeypatch, hook_name) -> None:
     to timeout before entering pdb (pytest-dev/pytest-faulthandler#12) or any
     other interactive exception (pytest-dev/pytest-faulthandler#14)."""
     import faulthandler
-
     from _pytest import faulthandler as faulthandler_plugin
 
     called = []

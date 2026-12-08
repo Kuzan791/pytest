@@ -1,56 +1,42 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import collections.abc
-from collections.abc import Callable
-from collections.abc import Collection
-from collections.abc import Iterable
-from collections.abc import Iterator
-from collections.abc import Mapping
-from collections.abc import MutableMapping
-from collections.abc import Sequence
-import dataclasses
-import enum
 import inspect
+import warnings
 from typing import Any
-from typing import final
-from typing import Literal
+from typing import Callable
+from typing import Collection
+from typing import Iterable
+from typing import Iterator
+from typing import List
+from typing import Mapping
+from typing import MutableMapping
 from typing import NamedTuple
+from typing import Optional
 from typing import overload
+from typing import Sequence
+from typing import Set
+from typing import Tuple
+from typing import Type
 from typing import TYPE_CHECKING
 from typing import TypeVar
-import warnings
+from typing import Union
+
+import attr
 
 from .._code import getfslineno
+from ..compat import ascii_escaped
+from ..compat import final
 from ..compat import NOTSET
 from ..compat import NotSetType
-from _pytest.compat import assert_never
 from _pytest.config import Config
 from _pytest.deprecated import check_ispytest
-from _pytest.deprecated import PARAMETRIZE_NON_COLLECTION_ITERABLE
 from _pytest.outcomes import fail
-from _pytest.raises import AbstractRaises
-from _pytest.scope import ScopeName
-from _pytest.warning_types import PytestCollectionWarning
 from _pytest.warning_types import PytestUnknownMarkWarning
-
 
 if TYPE_CHECKING:
     from ..nodes import Node
 
 
 EMPTY_PARAMETERSET_OPTION = "empty_parameter_set_mark"
-_EmptyParameterSetMark = Literal["skip", "xfail", "fail_at_collect"]
-
-
-# Singleton type for HIDDEN_PARAM, as described in:
-# https://www.python.org/dev/peps/pep-0484/#support-for-singleton-types-in-unions
-class _HiddenParam(enum.Enum):
-    token = 0
-
-
-#: Can be used as a parameter set id to hide it from the test name.
-HIDDEN_PARAM = _HiddenParam.token
 
 
 def istestfunc(func) -> bool:
@@ -59,98 +45,63 @@ def istestfunc(func) -> bool:
 
 def get_empty_parameterset_mark(
     config: Config, argnames: Sequence[str], func
-) -> MarkDecorator:
+) -> "MarkDecorator":
     from ..nodes import Collector
 
-    argslisting = ", ".join(argnames)
+    fs, lineno = getfslineno(func)
+    reason = "got empty parameter set %r, function %s at %s:%d" % (
+        argnames,
+        func.__name__,
+        fs,
+        lineno,
+    )
 
-    _fs, lineno = getfslineno(func)
-    reason = f"got empty parameter set for ({argslisting})"
-    requested_mark: _EmptyParameterSetMark = config.getini(EMPTY_PARAMETERSET_OPTION)
-    match requested_mark:
-        case "skip":
-            return MARK_GEN.skip(reason=reason)
-        case "xfail":
-            return MARK_GEN.xfail(reason=reason, run=False)
-        case "fail_at_collect":
-            raise Collector.CollectError(
-                f"Empty parameter set in '{func.__name__}' at line {lineno + 1}"
-            )
-        case unreachable:
-            assert_never(unreachable)
+    requested_mark = config.getini(EMPTY_PARAMETERSET_OPTION)
+    if requested_mark in ("", None, "skip"):
+        mark = MARK_GEN.skip(reason=reason)
+    elif requested_mark == "xfail":
+        mark = MARK_GEN.xfail(reason=reason, run=False)
+    elif requested_mark == "fail_at_collect":
+        f_name = func.__name__
+        _, lineno = getfslineno(func)
+        raise Collector.CollectError(
+            "Empty parameter set in '%s' at line %d" % (f_name, lineno + 1)
+        )
+    else:
+        raise LookupError(requested_mark)
+    return mark
 
 
 class ParameterSet(NamedTuple):
-    """The return type of :func:`pytest.param`.
-
-    A set of values for a set of parameters along with associated marks and
-    an optional ID for the set.
-
-    .. versionadded:: 9.2
-    """
-
-    # Examples:
-    #
-    #     pytest.param(1, 2, 3)
-    #     # ParameterSet(values=(1, 2, 3), marks=(), id=None)
-    #
-    #     pytest.param("hello", id="greeting")
-    #     # ParameterSet(values=("hello",), marks=(), id="greeting")
-    #
-    #     # Parameter set with marks
-    #     pytest.param(42, marks=pytest.mark.xfail)
-    #     # ParameterSet(values=(42,), marks=(MarkDecorator(...),), id=None)
-    #
-    #     # From parametrize mark (parameter names + list of parameter sets)
-    #     pytest.mark.parametrize(
-    #         ("a", "b", "expected"),
-    #         [
-    #             (1, 2, 3),
-    #             pytest.param(40, 2, 42, id="everything"),
-    #         ],
-    #     )
-    #     # ParameterSet(values=(1, 2, 3), marks=(), id=None)
-    #     # ParameterSet(values=(40, 2, 42), marks=(), id="everything")
-
-    values: Sequence[object | NotSetType]
-    marks: Collection[MarkDecorator | Mark]
-    id: str | _HiddenParam | None
+    values: Sequence[Union[object, NotSetType]]
+    marks: Collection[Union["MarkDecorator", "Mark"]]
+    id: Optional[str]
 
     @classmethod
     def param(
         cls,
         *values: object,
-        marks: MarkDecorator | Collection[MarkDecorator | Mark] = (),
-        id: str | _HiddenParam | None = None,
-    ) -> ParameterSet:
-        """:meta private:"""
+        marks: Union["MarkDecorator", Collection[Union["MarkDecorator", "Mark"]]] = (),
+        id: Optional[str] = None,
+    ) -> "ParameterSet":
         if isinstance(marks, MarkDecorator):
             marks = (marks,)
         else:
             assert isinstance(marks, collections.abc.Collection)
-        if any(i.name == "usefixtures" for i in marks):
-            raise ValueError(
-                "pytest.param cannot add pytest.mark.usefixtures; see "
-                "https://docs.pytest.org/en/stable/reference/reference.html#pytest-param"
-            )
 
         if id is not None:
-            if not isinstance(id, str) and id is not HIDDEN_PARAM:
-                raise TypeError(
-                    "Expected id to be a string or a `pytest.HIDDEN_PARAM` sentinel, "
-                    f"got {type(id)}: {id!r}",
-                )
+            if not isinstance(id, str):
+                raise TypeError(f"Expected id to be a string, got {type(id)}: {id!r}")
+            id = ascii_escaped(id)
         return cls(values, marks, id)
 
     @classmethod
     def extract_from(
         cls,
-        parameterset: ParameterSet | Sequence[object] | object,
+        parameterset: Union["ParameterSet", Sequence[object], object],
         force_tuple: bool = False,
-    ) -> ParameterSet:
+    ) -> "ParameterSet":
         """Extract from an object or objects.
-
-        :meta private:
 
         :param parameterset:
             A legacy style parameterset that may or may not be a tuple,
@@ -160,6 +111,7 @@ class ParameterSet(NamedTuple):
             Enforce tuple wrapping so single argument tuple values
             don't get decomposed and break tests.
         """
+
         if isinstance(parameterset, cls):
             return parameterset
         if force_tuple:
@@ -174,27 +126,23 @@ class ParameterSet(NamedTuple):
 
     @staticmethod
     def _parse_parametrize_args(
-        argnames: str | Sequence[str],
-        argvalues: Iterable[ParameterSet | Sequence[object] | object],
+        argnames: Union[str, List[str], Tuple[str, ...]],
+        argvalues: Iterable[Union["ParameterSet", Sequence[object], object]],
         *args,
         **kwargs,
-    ) -> tuple[Sequence[str], bool]:
-        if isinstance(argnames, str):
-            # A trailing comma indicates tuple-style: "arg," is equivalent to ("arg",)
-            # In this case, argvalues should be a list of tuples, not wrapped values.
-            # See https://github.com/pytest-dev/pytest/issues/719
-            has_trailing_comma = argnames.rstrip().endswith(",")
+    ) -> Tuple[Union[List[str], Tuple[str, ...]], bool]:
+        if not isinstance(argnames, (tuple, list)):
             argnames = [x.strip() for x in argnames.split(",") if x.strip()]
-            force_tuple = len(argnames) == 1 and not has_trailing_comma
+            force_tuple = len(argnames) == 1
         else:
             force_tuple = False
         return argnames, force_tuple
 
     @staticmethod
     def _parse_parametrize_parameters(
-        argvalues: Iterable[ParameterSet | Sequence[object] | object],
+        argvalues: Iterable[Union["ParameterSet", Sequence[object], object]],
         force_tuple: bool,
-    ) -> list[ParameterSet]:
+    ) -> List["ParameterSet"]:
         return [
             ParameterSet.extract_from(x, force_tuple=force_tuple) for x in argvalues
         ]
@@ -202,21 +150,12 @@ class ParameterSet(NamedTuple):
     @classmethod
     def _for_parametrize(
         cls,
-        argnames: str | Sequence[str],
-        argvalues: Iterable[ParameterSet | Sequence[object] | object],
+        argnames: Union[str, List[str], Tuple[str, ...]],
+        argvalues: Iterable[Union["ParameterSet", Sequence[object], object]],
         func,
         config: Config,
         nodeid: str,
-    ) -> tuple[Sequence[str], list[ParameterSet]]:
-        if not isinstance(argvalues, Collection):
-            warnings.warn(
-                PARAMETRIZE_NON_COLLECTION_ITERABLE.format(
-                    nodeid=nodeid,
-                    type_name=type(argvalues).__name__,
-                ),
-                stacklevel=3,
-            )
-
+    ) -> Tuple[Union[List[str], Tuple[str, ...]], List["ParameterSet"]]:
         argnames, force_tuple = cls._parse_parametrize_args(argnames, argvalues)
         parameters = cls._parse_parametrize_parameters(argvalues, force_tuple)
         del argvalues
@@ -224,20 +163,7 @@ class ParameterSet(NamedTuple):
         if parameters:
             # Check all parameter sets have the correct number of values.
             for param in parameters:
-                try:
-                    values_len = len(param.values)
-                except TypeError:
-                    values_len = None
-                if values_len is None:
-                    fail(
-                        f'{nodeid}: in "parametrize" expected a sequence of values, '
-                        "for a single value use a one-element tuple like "
-                        "('value',), "
-                        f"got {type(param.values).__name__}:\n"
-                        f"  {param.values}",
-                        pytrace=False,
-                    )
-                if values_len != len(argnames):
+                if len(param.values) != len(argnames):
                     msg = (
                         '{nodeid}: in "parametrize" the number of names ({names_len}):\n'
                         "  {names}\n"
@@ -250,7 +176,7 @@ class ParameterSet(NamedTuple):
                             values=param.values,
                             names=argnames,
                             names_len=len(argnames),
-                            values_len=values_len,
+                            values_len=len(param.values),
                         ),
                         pytrace=False,
                     )
@@ -259,43 +185,33 @@ class ParameterSet(NamedTuple):
             # parameter set with NOTSET values, with the "empty parameter set" mark applied to it.
             mark = get_empty_parameterset_mark(config, argnames, func)
             parameters.append(
-                ParameterSet(
-                    values=(NOTSET,) * len(argnames), marks=[mark], id="NOTSET"
-                )
+                ParameterSet(values=(NOTSET,) * len(argnames), marks=[mark], id=None)
             )
         return argnames, parameters
 
 
-# mypy doesn't like `__module__` defined inline in the NamedTuple.
-ParameterSet.__module__ = "pytest"
-
-
 @final
-@dataclasses.dataclass(frozen=True)
+@attr.s(frozen=True, init=False, auto_attribs=True)
 class Mark:
-    """A pytest mark."""
-
     #: Name of the mark.
     name: str
     #: Positional arguments of the mark decorator.
-    args: tuple[Any, ...]
+    args: Tuple[Any, ...]
     #: Keyword arguments of the mark decorator.
     kwargs: Mapping[str, Any]
 
     #: Source Mark for ids with parametrize Marks.
-    _param_ids_from: Mark | None = dataclasses.field(default=None, repr=False)
-    #: Materialized (unresolved) ids with parametrize Marks.
-    _param_ids_generated: Sequence[object | None] | None = dataclasses.field(
-        default=None, repr=False
-    )
+    _param_ids_from: Optional["Mark"] = attr.ib(default=None, repr=False)
+    #: Resolved/generated ids with parametrize Marks.
+    _param_ids_generated: Optional[Sequence[str]] = attr.ib(default=None, repr=False)
 
     def __init__(
         self,
         name: str,
-        args: tuple[Any, ...],
+        args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
-        param_ids_from: Mark | None = None,
-        param_ids_generated: Sequence[object | None] | None = None,
+        param_ids_from: Optional["Mark"] = None,
+        param_ids_generated: Optional[Sequence[str]] = None,
         *,
         _ispytest: bool = False,
     ) -> None:
@@ -311,7 +227,7 @@ class Mark:
     def _has_param_ids(self) -> bool:
         return "ids" in self.kwargs or len(self.args) >= 4
 
-    def combined_with(self, other: Mark) -> Mark:
+    def combined_with(self, other: "Mark") -> "Mark":
         """Return a new Mark which is a combination of this
         Mark and another Mark.
 
@@ -323,7 +239,7 @@ class Mark:
         assert self.name == other.name
 
         # Remember source of ids with parametrize Marks.
-        param_ids_from: Mark | None = None
+        param_ids_from: Optional[Mark] = None
         if self.name == "parametrize":
             if other._has_param_ids():
                 param_ids_from = other
@@ -342,17 +258,17 @@ class Mark:
 # A generic parameter designating an object to which a Mark may
 # be applied -- a test function (callable) or class.
 # Note: a lambda is not allowed, but this can't be represented.
-Markable = TypeVar("Markable", bound=Callable[..., object] | type)
+Markable = TypeVar("Markable", bound=Union[Callable[..., object], type])
 
 
-@dataclasses.dataclass
+@attr.s(init=False, auto_attribs=True)
 class MarkDecorator:
     """A decorator for applying a mark on test functions and classes.
 
     ``MarkDecorators`` are created with ``pytest.mark``::
 
-        mark1 = pytest.mark.NAME  # Simple MarkDecorator
-        mark2 = pytest.mark.NAME(name1=value)  # Parametrized MarkDecorator
+        mark1 = pytest.mark.NAME              # Simple MarkDecorator
+        mark2 = pytest.mark.NAME(name1=value) # Parametrized MarkDecorator
 
     and can then be applied as decorators to test functions::
 
@@ -394,7 +310,7 @@ class MarkDecorator:
         return self.mark.name
 
     @property
-    def args(self) -> tuple[Any, ...]:
+    def args(self) -> Tuple[Any, ...]:
         """Alias for mark.args."""
         return self.mark.args
 
@@ -408,7 +324,7 @@ class MarkDecorator:
         """:meta private:"""
         return self.name  # for backward-compat (2.4.1 had this attr)
 
-    def with_args(self, *args: object, **kwargs: object) -> MarkDecorator:
+    def with_args(self, *args: object, **kwargs: object) -> "MarkDecorator":
         """Return a MarkDecorator with extra arguments added.
 
         Unlike calling the MarkDecorator, with_args() can be used even
@@ -421,11 +337,11 @@ class MarkDecorator:
     # return type. Not much we can do about that. Thankfully mypy picks
     # the first match so it works out even if we break the rules.
     @overload
-    def __call__(self, arg: Markable) -> Markable:  # type: ignore[overload-overlap]
+    def __call__(self, arg: Markable) -> Markable:  # type: ignore[misc]
         pass
 
     @overload
-    def __call__(self, *args: object, **kwargs: object) -> MarkDecorator:
+    def __call__(self, *args: object, **kwargs: object) -> "MarkDecorator":
         pass
 
     def __call__(self, *args: object, **kwargs: object):
@@ -433,83 +349,22 @@ class MarkDecorator:
         if args and not kwargs:
             func = args[0]
             is_class = inspect.isclass(func)
-            # For staticmethods/classmethods, the marks are eventually fetched from the
-            # function object, not the descriptor, so unwrap.
-            unwrapped_func = func
-            if isinstance(func, staticmethod | classmethod):
-                unwrapped_func = func.__func__
-            if len(args) == 1 and (istestfunc(unwrapped_func) or is_class):
-                store_mark(unwrapped_func, self.mark)
+            if len(args) == 1 and (istestfunc(func) or is_class):
+                store_mark(func, self.mark)
                 return func
         return self.with_args(*args, **kwargs)
 
 
-def _as_mark_sequence(pytestmark: Any) -> Sequence[Mark | MarkDecorator]:
-    """Normalize a raw ``pytestmark`` attribute value into a sequence.
-
-    A single mark may be assigned directly (``pytestmark = pytest.mark.foo``);
-    anything else is expected to be a sequence of marks. ``str``/``bytes`` are
-    not treated as sequences here, so that an accidental
-    ``pytestmark = "foo"`` reports the string itself as the offending value
-    rather than its first character.
-    """
-    if isinstance(pytestmark, Sequence) and not isinstance(pytestmark, (str, bytes)):
-        return pytestmark
-    return [pytestmark]
-
-
-def get_mro_mark_groups(cls: type) -> list[list[Mark]]:
-    """Obtain the marks applied directly to each class of ``cls``'s MRO.
-
-    The groups are returned closest-first (``cls`` itself, then its bases in
-    MRO order); within a group the marks keep their decorator stacking order.
-    """
-    return [
-        list(
-            normalize_mark_list(_as_mark_sequence(klass.__dict__.get("pytestmark", [])))
-        )
-        for klass in cls.__mro__
-    ]
-
-
-def get_unpacked_marks(
-    obj: object | type,
-    *,
-    consider_mro: bool = True,
-) -> list[Mark]:
-    """Obtain the unpacked marks that are stored on an object.
-
-    If obj is a class and consider_mro is true, return marks applied to
-    this class and all of its super-classes in reversed MRO order (farthest
-    base class first). If consider_mro is false, only return marks applied
-    directly to this class.
-    """
-    if isinstance(obj, type):
-        if consider_mro:
-            return [
-                mark for group in reversed(get_mro_mark_groups(obj)) for mark in group
-            ]
-        mark_list = _as_mark_sequence(obj.__dict__.get("pytestmark", []))
-    else:
-        mark_attribute = getattr(obj, "pytestmark", [])
-        if mark_attribute is None:
-            warnings.warn(
-                "Module defines a `__getattr__` which returns None for "
-                "'pytestmark' instead of raising AttributeError. "
-                "Make sure `__getattr__` raises AttributeError for "
-                "attributes it does not provide. "
-                "See https://github.com/pytest-dev/pytest/issues/8265",
-                PytestCollectionWarning,
-                stacklevel=2,
-            )
-            mark_list = []
-        else:
-            mark_list = _as_mark_sequence(mark_attribute)
-    return list(normalize_mark_list(mark_list))
+def get_unpacked_marks(obj: object) -> Iterable[Mark]:
+    """Obtain the unpacked marks that are stored on an object."""
+    mark_list = getattr(obj, "pytestmark", [])
+    if not isinstance(mark_list, list):
+        mark_list = [mark_list]
+    return normalize_mark_list(mark_list)
 
 
 def normalize_mark_list(
-    mark_list: Iterable[Mark | MarkDecorator],
+    mark_list: Iterable[Union[Mark, MarkDecorator]]
 ) -> Iterable[Mark]:
     """
     Normalize an iterable of Mark or MarkDecorator objects into a list of marks
@@ -521,7 +376,7 @@ def normalize_mark_list(
     for mark in mark_list:
         mark_obj = getattr(mark, "mark", mark)
         if not isinstance(mark_obj, Mark):
-            raise TypeError(f"got {mark_obj!r} instead of Mark")
+            raise TypeError(f"got {repr(mark_obj)} instead of Mark")
         yield mark_obj
 
 
@@ -531,72 +386,67 @@ def store_mark(obj, mark: Mark) -> None:
     This is used to implement the Mark declarations/decorators correctly.
     """
     assert isinstance(mark, Mark), mark
-
-    from ..fixtures import getfixturemarker
-
-    if getfixturemarker(obj) is not None:
-        fail(
-            "Marks cannot be applied to fixtures.\n"
-            "See docs: https://docs.pytest.org/en/stable/deprecations.html#applying-a-mark-to-a-fixture-function"
-        )
-
     # Always reassign name to avoid updating pytestmark in a reference that
     # was only borrowed.
-    obj.pytestmark = [*get_unpacked_marks(obj, consider_mro=False), mark]
+    obj.pytestmark = [*get_unpacked_marks(obj), mark]
 
 
 # Typing for builtin pytest marks. This is cheating; it gives builtin marks
 # special privilege, and breaks modularity. But practicality beats purity...
 if TYPE_CHECKING:
+    from _pytest.scope import _ScopeName
 
     class _SkipMarkDecorator(MarkDecorator):
-        @overload  # type: ignore[override,no-overload-impl]
-        def __call__(self, arg: Markable) -> Markable: ...
+        @overload  # type: ignore[override,misc,no-overload-impl]
+        def __call__(self, arg: Markable) -> Markable:
+            ...
 
         @overload
-        def __call__(self, reason: str = ...) -> MarkDecorator: ...
+        def __call__(self, reason: str = ...) -> "MarkDecorator":
+            ...
 
     class _SkipifMarkDecorator(MarkDecorator):
         def __call__(  # type: ignore[override]
             self,
-            condition: str | bool = ...,
-            *conditions: str | bool,
+            condition: Union[str, bool] = ...,
+            *conditions: Union[str, bool],
             reason: str = ...,
-        ) -> MarkDecorator: ...
+        ) -> MarkDecorator:
+            ...
 
     class _XfailMarkDecorator(MarkDecorator):
-        @overload  # type: ignore[override,no-overload-impl]
-        def __call__(self, arg: Markable) -> Markable: ...
+        @overload  # type: ignore[override,misc,no-overload-impl]
+        def __call__(self, arg: Markable) -> Markable:
+            ...
 
         @overload
         def __call__(
             self,
-            condition: str | bool = True,
-            *conditions: str | bool,
+            condition: Union[str, bool] = ...,
+            *conditions: Union[str, bool],
             reason: str = ...,
             run: bool = ...,
-            raises: type[BaseException]
-            | tuple[type[BaseException], ...]
-            | AbstractRaises[BaseException]
-            | None = ...,
+            raises: Union[Type[BaseException], Tuple[Type[BaseException], ...]] = ...,
             strict: bool = ...,
-        ) -> MarkDecorator: ...
+        ) -> MarkDecorator:
+            ...
 
     class _ParametrizeMarkDecorator(MarkDecorator):
         def __call__(  # type: ignore[override]
             self,
-            argnames: str | Sequence[str],
-            argvalues: Iterable[ParameterSet | Sequence[object] | object],
-            # TODO(pytest10): Change to below after PARAMETRIZE_NON_COLLECTION_ITERABLE deprecation.
-            #                 Overload doesn't work, see #14606.
-            # argvalues: Collection[ParameterSet | Sequence[object] | object],
+            argnames: Union[str, List[str], Tuple[str, ...]],
+            argvalues: Iterable[Union[ParameterSet, Sequence[object], object]],
             *,
-            indirect: bool | Sequence[str] = ...,
-            ids: Iterable[str | float | int | bool | _HiddenParam | None]
-            | Callable[[Any], object | None]
-            | None = ...,
-            scope: ScopeName | None = ...,
-        ) -> MarkDecorator: ...
+            indirect: Union[bool, Sequence[str]] = ...,
+            ids: Optional[
+                Union[
+                    Iterable[Union[None, str, float, int, bool]],
+                    Callable[[Any], Optional[object]],
+                ]
+            ] = ...,
+            scope: Optional[_ScopeName] = ...,
+        ) -> MarkDecorator:
+            ...
 
     class _UsefixturesMarkDecorator(MarkDecorator):
         def __call__(self, *fixtures: str) -> MarkDecorator:  # type: ignore[override]
@@ -616,10 +466,9 @@ class MarkGenerator:
 
          import pytest
 
-
          @pytest.mark.slowtest
          def test_function():
-             pass
+            pass
 
     applies a 'slowtest' :class:`Mark` on ``test_function``.
     """
@@ -635,8 +484,8 @@ class MarkGenerator:
 
     def __init__(self, *, _ispytest: bool = False) -> None:
         check_ispytest(_ispytest)
-        self._config: Config | None = None
-        self._markers: set[str] = set()
+        self._config: Optional[Config] = None
+        self._markers: Set[str] = set()
 
     def __getattr__(self, name: str) -> MarkDecorator:
         """Generate a new :class:`MarkDecorator` with the given name."""
@@ -648,31 +497,31 @@ class MarkGenerator:
             # name is in the set we definitely know it, but a mark may be known and
             # not in the set.  We therefore start by updating the set!
             if name not in self._markers:
-                self._markers.update(
-                    m.name for m in self._config._iter_registered_markers()
-                )
+                for line in self._config.getini("markers"):
+                    # example lines: "skipif(condition): skip the given test if..."
+                    # or "hypothesis: tests which use Hypothesis", so to get the
+                    # marker name we split on both `:` and `(`.
+                    marker = line.split(":")[0].split("(")[0].strip()
+                    self._markers.add(marker)
 
             # If the name is not in the set of known marks after updating,
             # then it really is time to issue a warning or an error.
             if name not in self._markers:
-                # Raise a specific error for common misspellings of "parametrize".
-                if name in ["parameterize", "parametrise", "parameterise"]:
-                    __tracebackhide__ = True
-                    fail(f"Unknown '{name}' mark, did you mean 'parametrize'?")
-
-                strict_markers = self._config.getini("strict_markers")
-                if strict_markers is None:
-                    strict_markers = self._config.getini("strict")
-                if strict_markers:
+                if self._config.option.strict_markers or self._config.option.strict:
                     fail(
                         f"{name!r} not found in `markers` configuration option",
                         pytrace=False,
                     )
 
+                # Raise a specific error for common misspellings of "parametrize".
+                if name in ["parameterize", "parametrise", "parameterise"]:
+                    __tracebackhide__ = True
+                    fail(f"Unknown '{name}' mark, did you mean 'parametrize'?")
+
                 warnings.warn(
-                    f"Unknown pytest.mark.{name} - is this a typo?  You can register "
+                    "Unknown pytest.mark.%s - is this a typo?  You can register "
                     "custom marks to avoid this warning - for details, see "
-                    "https://docs.pytest.org/en/stable/how-to/mark.html",
+                    "https://docs.pytest.org/en/stable/how-to/mark.html" % name,
                     PytestUnknownMarkWarning,
                     2,
                 )
@@ -685,9 +534,9 @@ MARK_GEN = MarkGenerator(_ispytest=True)
 
 @final
 class NodeKeywords(MutableMapping[str, Any]):
-    __slots__ = ("_markers", "node", "parent")
+    __slots__ = ("node", "parent", "_markers")
 
-    def __init__(self, node: Node) -> None:
+    def __init__(self, node: "Node") -> None:
         self.node = node
         self.parent = node.parent
         self._markers = {node.name: True}
@@ -707,13 +556,15 @@ class NodeKeywords(MutableMapping[str, Any]):
     # below and use the collections.abc fallback, but that would be slow.
 
     def __contains__(self, key: object) -> bool:
-        return key in self._markers or (
-            self.parent is not None and key in self.parent.keywords
+        return (
+            key in self._markers
+            or self.parent is not None
+            and key in self.parent.keywords
         )
 
     def update(  # type: ignore[override]
         self,
-        other: Mapping[str, Any] | Iterable[tuple[str, Any]] = (),
+        other: Union[Mapping[str, Any], Iterable[Tuple[str, Any]]] = (),
         **kwds: Any,
     ) -> None:
         self._markers.update(other)

@@ -1,24 +1,18 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-import importlib.metadata
 import os
 import shutil
 import sys
 import types
+from typing import List
 
-from _pytest._code import ExceptionInfo
-from _pytest.config import _is_missing_module
+import pytest
 from _pytest.config import Config
 from _pytest.config import ExitCode
-from _pytest.config import PluginImportFailure
 from _pytest.config import PytestPluginManager
 from _pytest.config.exceptions import UsageError
 from _pytest.main import Session
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pathlib import import_path
 from _pytest.pytester import Pytester
-import pytest
 
 
 @pytest.fixture
@@ -51,10 +45,7 @@ class TestPytestPluginInteractions:
             kwargs=dict(pluginmanager=config.pluginmanager)
         )
         config.pluginmanager._importconftest(
-            conf,
-            importmode="prepend",
-            rootpath=pytester.path,
-            consider_namespace_packages=False,
+            conf, importmode="prepend", rootpath=pytester.path
         )
         # print(config.pluginmanager.get_plugins())
         res = config.hook.pytest_myhook(xyz=10)
@@ -83,10 +74,7 @@ class TestPytestPluginInteractions:
         """
         )
         config.pluginmanager._importconftest(
-            p,
-            importmode="prepend",
-            rootpath=pytester.path,
-            consider_namespace_packages=False,
+            p, importmode="prepend", rootpath=pytester.path
         )
         assert config.option.test123
 
@@ -110,39 +98,6 @@ class TestPytestPluginInteractions:
         config.pluginmanager.register(A())
         assert len(values) == 2
 
-    @pytest.mark.skipif(
-        not sys.platform.startswith("win"),
-        reason="requires a case-insensitive file system",
-    )
-    def test_conftestpath_case_sensitivity(self, pytester: Pytester) -> None:
-        """Unit test for issue #9765."""
-        config = pytester.parseconfig()
-        pytester.makepyfile(**{"tests/conftest.py": ""})
-
-        conftest = pytester.path.joinpath("tests/conftest.py")
-        conftest_upper_case = pytester.path.joinpath("TESTS/conftest.py")
-
-        mod = config.pluginmanager._importconftest(
-            conftest,
-            importmode="prepend",
-            rootpath=pytester.path,
-            consider_namespace_packages=False,
-        )
-        plugin = config.pluginmanager.get_plugin(str(conftest))
-        assert plugin is mod
-
-        mod_uppercase = config.pluginmanager._importconftest(
-            conftest_upper_case,
-            importmode="prepend",
-            rootpath=pytester.path,
-            consider_namespace_packages=False,
-        )
-        # The paths refer to the same file on a case-insensitive file system,
-        # so the conftest is not imported a second time (#13296); it stays
-        # registered under the name it was first imported with.
-        assert mod_uppercase is mod
-        assert config.pluginmanager.get_plugin(str(conftest)) is mod
-
     def test_hook_tracing(self, _config_for_test: Config) -> None:
         pytestpm = _config_for_test.pluginmanager  # fully initialized with plugins
         saveindent = []
@@ -156,7 +111,7 @@ class TestPytestPluginInteractions:
                 saveindent.append(pytestpm.trace.root.indent)
                 raise ValueError()
 
-        values: list[str] = []
+        values: List[str] = []
         pytestpm.trace.root.setwriter(values.append)
         undo = pytestpm.enable_tracing()
         try:
@@ -186,18 +141,12 @@ class TestPytestPluginInteractions:
         conftest2 = pytester.path.joinpath("tests/subdir/conftest.py")
 
         config.pluginmanager._importconftest(
-            conftest1,
-            importmode="prepend",
-            rootpath=pytester.path,
-            consider_namespace_packages=False,
+            conftest1, importmode="prepend", rootpath=pytester.path
         )
         ihook_a = session.gethookproxy(pytester.path / "tests")
         assert ihook_a is not None
         config.pluginmanager._importconftest(
-            conftest2,
-            importmode="prepend",
-            rootpath=pytester.path,
-            consider_namespace_packages=False,
+            conftest2, importmode="prepend", rootpath=pytester.path
         )
         ihook_b = session.gethookproxy(pytester.path / "tests")
         assert ihook_a is not ihook_b
@@ -254,22 +203,13 @@ def test_importplugin_error_message(
         test_traceback()
         """
     )
-    with pytest.raises(PluginImportFailure) as excinfo:
+    with pytest.raises(ImportError) as excinfo:
         pytestpm.import_plugin("qwe")
 
-    assert excinfo.value.args == ("qwe",)
-    # The original error and traceback must stay reachable through the cause,
-    # otherwise there is no way to tell where in the plugin things went wrong.
-    assert excinfo.value.__cause__ is not None
-    assert str(excinfo.value.__cause__) == "Not possible to import: ☺"
-    cause = ExceptionInfo.from_exception(excinfo.value.__cause__)
-    assert "in test_traceback" in str(cause.traceback[-1])
-
-
-def test_is_missing_module_without_name() -> None:
-    """A ModuleNotFoundError raised without a module name cannot be attributed
-    to the requested plugin, so it counts as a defect in the plugin."""
-    assert not _is_missing_module(ModuleNotFoundError("boom"), "myplugin")
+    assert str(excinfo.value).endswith(
+        'Error importing plugin "qwe": Not possible to import: ☺'
+    )
+    assert "in test_traceback" in str(excinfo.traceback[-1])
 
 
 class TestPytestPluginManager:
@@ -280,10 +220,8 @@ class TestPytestPluginManager:
         assert pm.is_registered(mod)
         values = pm.get_plugins()
         assert mod in values
-        with pytest.raises(ValueError):
-            pm.register(mod)
-        with pytest.raises(ValueError):
-            pm.register(mod)
+        pytest.raises(ValueError, pm.register, mod)
+        pytest.raises(ValueError, lambda: pm.register(mod))
         # assert not pm.is_registered(mod2)
         assert pm.get_plugins() == values
 
@@ -304,12 +242,8 @@ class TestPytestPluginManager:
         mod = types.ModuleType("temp")
         mod.__dict__["pytest_plugins"] = ["pytest_p1", "pytest_p2"]
         pytestpm.consider_module(mod)
-        p1 = pytestpm.get_plugin("pytest_p1")
-        assert p1 is not None
-        assert p1.__name__ == "pytest_p1"
-        p2 = pytestpm.get_plugin("pytest_p2")
-        assert p2 is not None
-        assert p2.__name__ == "pytest_p2"
+        assert pytestpm.get_plugin("pytest_p1").__name__ == "pytest_p1"
+        assert pytestpm.get_plugin("pytest_p2").__name__ == "pytest_p2"
 
     def test_consider_module_import_module(
         self, pytester: Pytester, _config_for_test: Config
@@ -332,88 +266,9 @@ class TestPytestPluginManager:
     def test_consider_env_fails_to_import(
         self, monkeypatch: MonkeyPatch, pytestpm: PytestPluginManager
     ) -> None:
-        monkeypatch.setenv("PYTEST_PLUGINS", "nonexisting", prepend=",", empty="skip")
-        with pytest.raises(UsageError):
+        monkeypatch.setenv("PYTEST_PLUGINS", "nonexisting", prepend=",")
+        with pytest.raises(ImportError):
             pytestpm.consider_env()
-
-    def test_consider_env_entry_point_name(
-        self, monkeypatch: MonkeyPatch, pytestpm: PytestPluginManager
-    ) -> None:
-        """PYTEST_PLUGINS accepts entry point names of installed plugins,
-        in addition to importable module names (#12624)."""
-        plugin = types.ModuleType("mytestplugin_module")
-
-        class DummyEntryPoint:
-            name = "mytestplugin"
-            group = "pytest11"
-
-            def load(self):
-                return plugin
-
-        class DummyDist:
-            version = "1.0"
-            files = ()
-            metadata = {"name": "mytestplugin"}
-            entry_points = (DummyEntryPoint(),)
-
-        monkeypatch.setattr(importlib.metadata, "distributions", lambda: (DummyDist(),))
-        monkeypatch.setenv("PYTEST_PLUGINS", "mytestplugin")
-        pytestpm.consider_env()
-        assert pytestpm.get_plugin("mytestplugin") is plugin
-
-    def test_consider_module_entry_point_name(
-        self, monkeypatch: MonkeyPatch, pytestpm: PytestPluginManager
-    ) -> None:
-        """pytest_plugins accepts entry point names of installed plugins,
-        in addition to importable module names (#12624)."""
-        plugin = types.ModuleType("mytestplugin_module")
-
-        class DummyEntryPoint:
-            name = "mytestplugin"
-            group = "pytest11"
-
-            def load(self):
-                return plugin
-
-        class DummyDist:
-            version = "1.0"
-            files = ()
-            metadata = {"name": "mytestplugin"}
-            entry_points = (DummyEntryPoint(),)
-
-        monkeypatch.setattr(importlib.metadata, "distributions", lambda: (DummyDist(),))
-        mod = types.ModuleType("temp")
-        mod.__dict__["pytest_plugins"] = ["mytestplugin"]
-        pytestpm.consider_module(mod)
-        assert pytestpm.get_plugin("mytestplugin") is plugin
-
-    def test_consider_env_entry_point_reported_in_header(
-        self, pytester: Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Plugins loaded by entry point name via PYTEST_PLUGINS are shown in
-        the terminal header, like with -p (#12615)."""
-        plugin = types.ModuleType("mytestplugin_module")
-
-        class DummyEntryPoint:
-            name = "mytestplugin"
-            group = "pytest11"
-
-            def load(self):
-                return plugin
-
-        class DummyDist:
-            version = "1.2.3"
-            files = ()
-            metadata = {"name": "mytestplugin"}
-            entry_points = (DummyEntryPoint(),)
-
-        monkeypatch.setattr(importlib.metadata, "distributions", lambda: (DummyDist(),))
-        monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-        monkeypatch.setenv("PYTEST_PLUGINS", "mytestplugin")
-        pytester.makepyfile("def test_ok(): pass")
-        result = pytester.runpytest_inprocess()
-        assert result.ret == ExitCode.OK
-        result.stdout.fnmatch_lines(["plugins: *mytestplugin-1.2.3*"])
 
     @pytest.mark.filterwarnings("always")
     def test_plugin_skip(self, pytester: Pytester, monkeypatch: MonkeyPatch) -> None:
@@ -469,10 +324,8 @@ class TestPytestPluginManager:
     def test_import_plugin_importname(
         self, pytester: Pytester, pytestpm: PytestPluginManager
     ) -> None:
-        with pytest.raises(UsageError):
-            pytestpm.import_plugin("qweqwex.y")
-        with pytest.raises(UsageError):
-            pytestpm.import_plugin("pytest_qweqwx.y")
+        pytest.raises(ImportError, pytestpm.import_plugin, "qweqwex.y")
+        pytest.raises(ImportError, pytestpm.import_plugin, "pytest_qweqwx.y")
 
         pytester.syspathinsert()
         pluginname = "pytest_hello"
@@ -483,7 +336,6 @@ class TestPytestPluginManager:
         len2 = len(pytestpm.get_plugins())
         assert len1 == len2
         plugin1 = pytestpm.get_plugin("pytest_hello")
-        assert plugin1 is not None
         assert plugin1.__name__.endswith("pytest_hello")
         plugin2 = pytestpm.get_plugin("pytest_hello")
         assert plugin2 is plugin1
@@ -491,17 +343,14 @@ class TestPytestPluginManager:
     def test_import_plugin_dotted_name(
         self, pytester: Pytester, pytestpm: PytestPluginManager
     ) -> None:
-        with pytest.raises(UsageError):
-            pytestpm.import_plugin("qweqwex.y")
-        with pytest.raises(UsageError):
-            pytestpm.import_plugin("pytest_qweqwex.y")
+        pytest.raises(ImportError, pytestpm.import_plugin, "qweqwex.y")
+        pytest.raises(ImportError, pytestpm.import_plugin, "pytest_qweqwex.y")
 
         pytester.syspathinsert()
-        pytester.mkpydir("pkg").joinpath("plug.py").write_text("x=3", encoding="utf-8")
+        pytester.mkpydir("pkg").joinpath("plug.py").write_text("x=3")
         pluginname = "pkg.plug"
         pytestpm.import_plugin(pluginname)
         mod = pytestpm.get_plugin("pkg.plug")
-        assert mod is not None
         assert mod.x == 3
 
     def test_consider_conftest_deps(
@@ -510,21 +359,20 @@ class TestPytestPluginManager:
         pytestpm: PytestPluginManager,
     ) -> None:
         mod = import_path(
-            pytester.makepyfile("pytest_plugins='xyz'"),
-            root=pytester.path,
-            consider_namespace_packages=False,
+            pytester.makepyfile("pytest_plugins='xyz'"), root=pytester.path
         )
-        with pytest.raises(UsageError):
-            pytestpm.consider_conftest(mod, registration_name="unused")
+        with pytest.raises(ImportError):
+            pytestpm.consider_conftest(mod)
 
 
-class TestPytestPluginManagerBootstrapping:
+class TestPytestPluginManagerBootstrapming:
     def test_preparse_args(self, pytestpm: PytestPluginManager) -> None:
-        with pytest.raises(UsageError):
-            pytestpm.consider_preparse(["xyz", "-p", "hello123"])
+        pytest.raises(
+            ImportError, lambda: pytestpm.consider_preparse(["xyz", "-p", "hello123"])
+        )
 
         # Handles -p without space (#3532).
-        with pytest.raises(UsageError) as excinfo:
+        with pytest.raises(ImportError) as excinfo:
             pytestpm.consider_preparse(["-phello123"])
         assert '"hello123"' in excinfo.value.args[0]
         pytestpm.consider_preparse(["-pno:hello123"])
@@ -532,7 +380,7 @@ class TestPytestPluginManagerBootstrapping:
         # Handles -p without following arg (when used without argparse).
         pytestpm.consider_preparse(["-p"])
 
-        with pytest.raises(UsageError, match=r"^plugin main cannot be disabled$"):
+        with pytest.raises(UsageError, match="^plugin main cannot be disabled$"):
             pytestpm.consider_preparse(["-p", "no:main"])
 
     def test_plugin_prevent_register(self, pytestpm: PytestPluginManager) -> None:
@@ -543,7 +391,7 @@ class TestPytestPluginManagerBootstrapping:
         assert len(l2) == len(l1)
         assert 42 not in l2
 
-    def test_plugin_prevent_register_unregistered_already_registered(
+    def test_plugin_prevent_register_unregistered_alredy_registered(
         self, pytestpm: PytestPluginManager
     ) -> None:
         pytestpm.register(42, name="abc")

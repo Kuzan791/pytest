@@ -56,8 +56,12 @@ The remaining hook functions will not be called in this case.
 
 .. _`hookwrapper`:
 
-hook wrappers: executing around other hooks
+hookwrapper: executing around other hooks
 -------------------------------------------------
+
+.. currentmodule:: _pytest.core
+
+
 
 pytest plugins can implement hook wrappers which wrap the execution
 of other hook implementations.  A hook wrapper is a generator function
@@ -65,8 +69,10 @@ which yields exactly once. When pytest invokes hooks it first executes
 hook wrappers and passes the same arguments as to the regular hooks.
 
 At the yield point of the hook wrapper pytest will execute the next hook
-implementations and return their result to the yield point, or will
-propagate an exception if they raised.
+implementations and return their result to the yield point in the form of
+a :py:class:`Result <pluggy._Result>` instance which encapsulates a result or
+exception info.  The yield point itself will thus typically not raise
+exceptions (unless there are bugs).
 
 Here is an example definition of a hook wrapper:
 
@@ -75,35 +81,26 @@ Here is an example definition of a hook wrapper:
     import pytest
 
 
-    @pytest.hookimpl(wrapper=True)
+    @pytest.hookimpl(hookwrapper=True)
     def pytest_pyfunc_call(pyfuncitem):
         do_something_before_next_hook_executes()
 
-        # If the outcome is an exception, will raise the exception.
-        res = yield
+        outcome = yield
+        # outcome.excinfo may be None or a (cls, val, tb) tuple
 
-        new_res = post_process_result(res)
+        res = outcome.get_result()  # will raise if outcome was exception
 
-        # Override the return value to the plugin system.
-        return new_res
+        post_process_result(res)
 
-The hook wrapper needs to return a result for the hook, or raise an exception.
+        outcome.force_result(new_res)  # to override the return value to the plugin system
 
-In many cases, the wrapper only needs to perform tracing or other side effects
-around the actual hook implementations, in which case it can return the result
-value of the ``yield``. The simplest (though useless) hook wrapper is
-``return (yield)``.
-
-In other cases, the wrapper wants to adjust or adapt the result, in which case
-it can return a new value. If the result of the underlying hook is a mutable
-object, the wrapper may modify that result, but it's probably better to avoid it.
-
-If the hook implementation failed with an exception, the wrapper can handle that
-exception using a ``try-catch-finally`` around the ``yield``, by propagating it,
-suppressing it, or raising a different exception entirely.
+Note that hook wrappers don't return results themselves, they merely
+perform tracing or other side effects around the actual hook implementations.
+If the result of the underlying hook is a mutable object, they may modify
+that result but it's probably better to avoid it.
 
 For more information, consult the
-:ref:`pluggy documentation about hook wrappers <pluggy:hookwrappers>`.
+:ref:`pluggy documentation about hookwrappers <pluggy:hookwrappers>`.
 
 .. _plugin-hookorder:
 
@@ -133,14 +130,11 @@ after others, i.e.  the position in the ``N``-sized list of functions:
 
 
     # Plugin 3
-    @pytest.hookimpl(wrapper=True)
+    @pytest.hookimpl(hookwrapper=True)
     def pytest_collection_modifyitems(items):
         # will execute even before the tryfirst one above!
-        try:
-            return (yield)
-        finally:
-            # will execute after all non-wrappers executed
-            ...
+        outcome = yield
+        # will execute after all non-hookwrappers executed
 
 Here is the order of execution:
 
@@ -155,23 +149,13 @@ Here is the order of execution:
    Plugin1).
 
 4. Plugin3's pytest_collection_modifyitems then executing the code after the yield
-   point.  The yield receives the result from calling the non-wrappers, or raises
-   an exception if the non-wrappers raised.
+   point.  The yield receives a :py:class:`Result <pluggy._Result>` instance which encapsulates
+   the result from calling the non-wrappers.  Wrappers shall not modify the result.
 
-It's possible to use ``tryfirst`` and ``trylast`` also on hook wrappers
-in which case it will influence the ordering of hook wrappers among each other.
+It's possible to use ``tryfirst`` and ``trylast`` also in conjunction with
+``hookwrapper=True`` in which case it will influence the ordering of hookwrappers
+among each other.
 
-.. note::
-
-    pytest only searches for hook implementations whose names start with
-    ``pytest_``.  The ``specname`` argument to ``@pytest.hookimpl`` can be used
-    to give an implementation a different suffix, for example
-    ``pytest_collection_modifyitems_tryfirst``, but the function name still
-    needs to start with ``pytest_``.  A hook implementation named
-    ``my_collection_modifyitems`` is ignored even if it is decorated with
-    ``@pytest.hookimpl(specname="pytest_collection_modifyitems")``.
-
-.. _`declaringhooks`:
 
 Declaring new hooks
 ------------------------
@@ -181,11 +165,13 @@ Declaring new hooks
     This is a quick overview on how to add new hooks and how they work in general, but a more complete
     overview can be found in `the pluggy documentation <https://pluggy.readthedocs.io/en/latest/>`__.
 
+.. currentmodule:: _pytest.hookspec
+
 Plugins and ``conftest.py`` files may declare new hooks that can then be
 implemented by other plugins in order to alter behaviour or interact with
 the new plugin:
 
-.. autofunction:: _pytest.hookspec.pytest_addhooks
+.. autofunction:: pytest_addhooks
     :noindex:
 
 Hooks are usually declared as do-nothing functions that contain only
@@ -215,7 +201,7 @@ class or module can then be passed to the ``pluginmanager`` using the ``pytest_a
 
 For a real world example, see `newhooks.py`_ from `xdist <https://github.com/pytest-dev/pytest-xdist>`_.
 
-.. _`newhooks.py`: https://github.com/pytest-dev/pytest-xdist/blob/v3.8.0/src/xdist/newhooks.py
+.. _`newhooks.py`: https://github.com/pytest-dev/pytest-xdist/blob/974bd566c599dc6a9ea291838c6f226197208b46/xdist/newhooks.py
 
 Hooks may be called both from fixtures or from other hooks. In both cases, hooks are called
 through the ``hook`` object, available in the ``config`` object. Most hooks receive a
@@ -245,12 +231,6 @@ Example:
         """
         print(config.hook)
 
-.. note::
-
-    Unlike other hooks, the :hook:`pytest_generate_tests` hook is also discovered when
-    defined inside a test module or test class. Other hooks must live in
-    :ref:`conftest.py plugins <localplugin>` or external plugins.
-    See :ref:`parametrize-basics` and the :ref:`hook-reference`.
 
 .. _`addoptionhooks`:
 
@@ -268,7 +248,6 @@ and use pytest_addoption as follows:
 .. code-block:: python
 
    # contents of hooks.py
-
 
    # Use firstresult=True because we only want one plugin to define this
    # default value
@@ -295,38 +274,12 @@ and use pytest_addoption as follows:
            default=default_value,
        )
 
-Another plugin (installed via setuptools entry points, or via the ``-p`` command-line
-option) could then define the hook implementation to provide the default value:
+The conftest.py that is using myplugin would simply define the hook as follows:
 
 .. code-block:: python
 
-    # contents of third_party_plugin.py
-
-
     def pytest_config_file_default_value():
         return "config.yaml"
-
-.. note::
-
-    **Hook implementations in conftest.py files are not available to other plugins during**
-    **their** ``pytest_addoption()`` **execution**. This is because conftest.py files are
-    discovered and loaded *after* builtin plugins, third-party plugins, and command-line
-    plugins have already been initialized (including the execution of their
-    ``pytest_addoption()`` hooks).
-
-    However, :ref:`initial conftest files <pluginorder>` themselves *can* implement
-    ``pytest_addoption()`` to add their own command-line options. When an initial conftest
-    is loaded, its ``pytest_addoption()`` hook will be called immediately.
-
-    During a plugin's ``pytest_addoption()`` execution, only hook implementations from
-    plugins that were loaded earlier will be available. These include:
-
-    * builtin plugins
-    * plugins explicitly loaded with ``-p`` on the command line
-    * installed third-party plugins (via setuptools entry points)
-    * plugins specified via the ``PYTEST_PLUGINS`` environment variable
-
-    See :ref:`pluginorder` for the complete plugin discovery order.
 
 
 Optionally using hooks from 3rd party plugins

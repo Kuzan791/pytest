@@ -30,7 +30,7 @@ Thanks to all who contributed to this release, among them:
 * Brian Maissy
 * Bruno Oliveira
 * Cyrus Maden
-* Freya Bruhin
+* Florian Bruhin
 * Henk-Jaap Wagenaar
 * Ian Lesperance
 * Jon Dufresne

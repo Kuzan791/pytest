@@ -1,13 +1,15 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
+import os
 import sys
+from typing import List
 
 import _pytest._code
+import pytest
 from _pytest.debugging import _validate_usepdb_cls
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pytester import Pytester
-import pytest
+
+
+_ENVIRON_PYTHONBREAKPOINT = os.environ.get("PYTHONBREAKPOINT", "")
 
 
 @pytest.fixture(autouse=True)
@@ -16,32 +18,18 @@ def pdb_env(request):
         # Disable pdb++ with inner tests.
         pytester = request.getfixturevalue("pytester")
         pytester._monkeypatch.setenv("PDBPP_HIJACK_PDB", "0")
-        # Python 3.15+ defaults pdb to PyREPL, which injects ANSI colors and
-        # bracketed-paste sequences into pexpect output and breaks exact
-        # matching in these selftests. Force the classic REPL instead.
-        # https://docs.python.org/3.15/whatsnew/3.15.html#pdb
-        pytester._monkeypatch.setenv("PYTHON_BASIC_REPL", "1")
-
-
-def runpdb(pytester: Pytester, source: str):
-    p = pytester.makepyfile(source)
-    return pytester.runpytest_inprocess("--pdb", p)
-
-
-def runpdb_and_get_stdout(pytester: Pytester, source: str):
-    result = runpdb(pytester, source)
-    return result.stdout.str()
 
 
 def runpdb_and_get_report(pytester: Pytester, source: str):
-    result = runpdb(pytester, source)
-    reports = result.reprec.getreports("pytest_runtest_logreport")
+    p = pytester.makepyfile(source)
+    result = pytester.runpytest_inprocess("--pdb", p)
+    reports = result.reprec.getreports("pytest_runtest_logreport")  # type: ignore[attr-defined]
     assert len(reports) == 3, reports  # setup/call/teardown
     return reports[1]
 
 
 @pytest.fixture
-def custom_pdb_calls() -> list[str]:
+def custom_pdb_calls() -> List[str]:
     called = []
 
     # install dummy debugger class and track which methods were called on it
@@ -56,16 +44,6 @@ def custom_pdb_calls() -> list[str]:
 
         def interaction(self, *args):
             called.append("interaction")
-
-        # Methods which we copy docstrings to.
-        def do_debug(self, *args):  # pragma: no cover
-            pass
-
-        def do_continue(self, *args):  # pragma: no cover
-            pass
-
-        def do_quit(self, *args):  # pragma: no cover
-            pass
 
     _pytest._CustomPdb = _CustomPdb  # type: ignore
     return called
@@ -89,16 +67,6 @@ def custom_debugger_hook():
         def set_trace(self, frame):
             print("**CustomDebugger**")
             called.append("set_trace")
-
-        # Methods which we copy docstrings to.
-        def do_debug(self, *args):  # pragma: no cover
-            pass
-
-        def do_continue(self, *args):  # pragma: no cover
-            pass
-
-        def do_quit(self, *args):  # pragma: no cover
-            pass
 
     _pytest._CustomDebugger = _CustomDebugger  # type: ignore
     yield called
@@ -128,10 +96,7 @@ class TestPDB:
         )
         assert rep.failed
         assert len(pdblist) == 1
-        if sys.version_info < (3, 13):
-            tb = _pytest._code.Traceback(pdblist[0][0])
-        else:
-            tb = _pytest._code.Traceback(pdblist[0][0].__traceback__)
+        tb = _pytest._code.Traceback(pdblist[0][0])
         assert tb[-1].name == "test_func"
 
     def test_pdb_on_xfail(self, pytester: Pytester, pdblist) -> None:
@@ -158,16 +123,6 @@ class TestPDB:
         )
         assert rep.skipped
         assert len(pdblist) == 0
-
-    def test_pdb_on_top_level_raise_skiptest(self, pytester, pdblist) -> None:
-        stdout = runpdb_and_get_stdout(
-            pytester,
-            """
-            import unittest
-            raise unittest.SkipTest("This is a common way to skip an entire file.")
-        """,
-        )
-        assert "entering PDB" not in stdout, stdout
 
     def test_pdb_on_BdbQuit(self, pytester, pdblist) -> None:
         rep = runpdb_and_get_report(
@@ -250,7 +205,7 @@ class TestPDB:
                 pass
         """
         )
-        child = pytester.spawn_pytest(f"--pdb {p1}")
+        child = pytester.spawn_pytest("--pdb %s" % p1)
         child.expect("captured stdout")
         child.expect("get rekt")
         child.expect("captured stderr")
@@ -275,7 +230,7 @@ class TestPDB:
                 assert False
         """
         )
-        child = pytester.spawn_pytest(f"--pdb {p1}")
+        child = pytester.spawn_pytest("--pdb %s" % p1)
         child.expect("Pdb")
         output = child.before.decode("utf8")
         child.sendeof()
@@ -289,7 +244,7 @@ class TestPDB:
             """
             def test_1():
                 import logging
-                logging.warning("get " + "rekt")
+                logging.warn("get " + "rekt")
                 assert False
         """
         )
@@ -308,11 +263,11 @@ class TestPDB:
             """
             def test_1():
                 import logging
-                logging.warning("get " + "rekt")
+                logging.warn("get " + "rekt")
                 assert False
         """
         )
-        child = pytester.spawn_pytest(f"--show-capture=all --pdb -p no:logging {p1}")
+        child = pytester.spawn_pytest("--show-capture=all --pdb -p no:logging %s" % p1)
         child.expect("get rekt")
         output = child.before.decode("utf8")
         assert "captured log" not in output
@@ -329,13 +284,12 @@ class TestPDB:
             def globalfunc():
                 pass
             def test_1():
-                with pytest.raises(ValueError):
-                    globalfunc()
+                pytest.raises(ValueError, globalfunc)
         """
         )
-        child = pytester.spawn_pytest(f"--pdb {p1}")
+        child = pytester.spawn_pytest("--pdb %s" % p1)
         child.expect(".*def test_1")
-        child.expect(r"with pytest.raises\(ValueError\)")
+        child.expect(".*pytest.raises.*globalfunc")
         child.expect("Pdb")
         child.sendline("globalfunc")
         child.expect(".*function")
@@ -350,7 +304,7 @@ class TestPDB:
             xxx
         """
         )
-        child = pytester.spawn_pytest(f"--pdb {p1}")
+        child = pytester.spawn_pytest("--pdb %s" % p1)
         # child.expect(".*import pytest.*")
         child.expect("Pdb")
         child.sendline("c")
@@ -365,7 +319,7 @@ class TestPDB:
         """
         )
         p1 = pytester.makepyfile("def test_func(): pass")
-        child = pytester.spawn_pytest(f"--pdb {p1}")
+        child = pytester.spawn_pytest("--pdb %s" % p1)
         child.expect("Pdb")
 
         # INTERNALERROR is only displayed once via terminal reporter.
@@ -399,7 +353,7 @@ class TestPDB:
         result = pytester.runpytest_subprocess("--pdb", ".")
         result.stdout.fnmatch_lines(["-> import unknown"])
 
-    @pytest.mark.xfail(reason="#10042", strict=False)
+    @pytest.mark.xfail(reason="#10042")
     def test_pdb_interaction_capturing_simple(self, pytester: Pytester) -> None:
         p1 = pytester.makepyfile(
             """
@@ -478,9 +432,6 @@ class TestPDB:
         child.expect("test_1")
         child.send("capsys.readouterr()\n")
         child.expect("hello1")
-        # Wait for the next prompt: an EOF sent while pdb is still busy can
-        # get lost, leaving the child waiting for input.
-        child.expect("Pdb")
         child.sendeof()
         child.read()
         self.flush(child)
@@ -494,7 +445,7 @@ class TestPDB:
                 assert 0
         """
         )
-        child = pytester.spawn_pytest(f"--pdb {p1!s}")
+        child = pytester.spawn_pytest("--pdb %s" % str(p1))
         child.send("caplog.record_tuples\n")
         child.expect_exact(
             "[('test_pdb_with_caplog_on_pdb_invocation', 30, 'some_warning')]"
@@ -534,7 +485,7 @@ class TestPDB:
                 '''
         """
         )
-        child = pytester.spawn_pytest(f"--doctest-modules --pdb {p1}")
+        child = pytester.spawn_pytest("--doctest-modules --pdb %s" % p1)
         child.expect("Pdb")
 
         assert "UNEXPECTED EXCEPTION: AssertionError()" in child.before.decode("utf8")
@@ -561,7 +512,7 @@ class TestPDB:
         )
         # NOTE: does not use pytest.set_trace, but Python's patched pdb,
         #       therefore "-s" is required.
-        child = pytester.spawn_pytest(f"--doctest-modules --pdb -s {p1}")
+        child = pytester.spawn_pytest("--doctest-modules --pdb -s %s" % p1)
         child.expect("Pdb")
         child.sendline("q")
         rest = child.read().decode("utf8")
@@ -571,7 +522,7 @@ class TestPDB:
         assert "BdbQuit" not in rest
         assert "UNEXPECTED EXCEPTION" not in rest
 
-    @pytest.mark.xfail(reason="#10042", strict=False)
+    @pytest.mark.xfail(reason="#10042")
     def test_pdb_interaction_capturing_twice(self, pytester: Pytester) -> None:
         p1 = pytester.makepyfile(
             """
@@ -607,7 +558,7 @@ class TestPDB:
         assert "1 failed" in rest
         self.flush(child)
 
-    @pytest.mark.xfail(reason="#10042", strict=False)
+    @pytest.mark.xfail(reason="#10042")
     def test_pdb_with_injected_do_debug(self, pytester: Pytester) -> None:
         """Simulates pdbpp, which injects Pdb into do_debug, and uses
         self.__class__ in do_continue.
@@ -654,7 +605,7 @@ class TestPDB:
                 pytest.fail("expected_failure")
         """
         )
-        child = pytester.spawn_pytest(f"--pdbcls=mytest:CustomPdb {p1!s}")
+        child = pytester.spawn_pytest("--pdbcls=mytest:CustomPdb %s" % str(p1))
         child.expect(r"PDB set_trace \(IO-capturing turned off\)")
         child.expect(r"\n\(Pdb")
         child.sendline("debug foo()")
@@ -691,7 +642,7 @@ class TestPDB:
                 pytest.set_trace()
         """
         )
-        child = pytester.spawn_pytest(f"-s {p1}")
+        child = pytester.spawn_pytest("-s %s" % p1)
         child.expect(r">>> PDB set_trace >>>")
         child.expect("Pdb")
         child.sendline("c")
@@ -800,13 +751,9 @@ class TestPDB:
             x = 5
         """
         )
-        if sys.version_info[:2] >= (3, 13):
-            break_line = "pytest.set_trace()"
-        else:
-            break_line = "x = 5"
         child = pytester.spawn(f"{sys.executable} {p1}")
-        child.expect_exact(break_line)
-        child.expect_exact("Pdb")
+        child.expect("x = 5")
+        child.expect("Pdb")
         child.sendeof()
         self.flush(child)
 
@@ -821,13 +768,9 @@ class TestPDB:
                 pass
         """
         )
-        if sys.version_info[:2] >= (3, 13):
-            break_line = "pytest.set_trace()"
-        else:
-            break_line = "x = 5"
         child = pytester.spawn_pytest(str(p1))
-        child.expect_exact(break_line)
-        child.expect_exact("Pdb")
+        child.expect("x = 5")
+        child.expect("Pdb")
         child.sendeof()
         self.flush(child)
 
@@ -895,7 +838,7 @@ class TestPDB:
         self.flush(child)
 
     def test_pdb_custom_cls(
-        self, pytester: Pytester, custom_pdb_calls: list[str]
+        self, pytester: Pytester, custom_pdb_calls: List[str]
     ) -> None:
         p1 = pytester.makepyfile("""xxx """)
         result = pytester.runpytest_inprocess(
@@ -921,7 +864,7 @@ class TestPDB:
         assert _validate_usepdb_cls("pdb:DoesNotExist") == ("pdb", "DoesNotExist")
 
     def test_pdb_custom_cls_without_pdb(
-        self, pytester: Pytester, custom_pdb_calls: list[str]
+        self, pytester: Pytester, custom_pdb_calls: List[str]
     ) -> None:
         p1 = pytester.makepyfile("""xxx """)
         result = pytester.runpytest_inprocess("--pdbcls=_pytest:_CustomPdb", p1)
@@ -955,71 +898,10 @@ class TestPDB:
         """
         )
         monkeypatch.setenv("PYTHONPATH", str(pytester.path))
-        child = pytester.spawn_pytest(f"--pdbcls=custom_pdb:CustomPdb {p1!s}")
+        child = pytester.spawn_pytest("--pdbcls=custom_pdb:CustomPdb %s" % str(p1))
 
         child.expect("__init__")
         child.expect("custom set_trace>")
-        self.flush(child)
-
-    @pytest.mark.skipif(
-        sys.version_info < (3, 13),
-        reason="Navigating exception chains was introduced in 3.13",
-    )
-    def test_pdb_exception_chain_navigation(self, pytester: Pytester) -> None:
-        p1 = pytester.makepyfile(
-            """
-            def inner_raise():
-                is_inner = True
-                raise RuntimeError("Woops")
-
-            def outer_raise():
-                is_inner = False
-                try:
-                    inner_raise()
-                except RuntimeError:
-                    raise RuntimeError("Woopsie")
-
-            def test_1():
-                outer_raise()
-                assert True
-        """
-        )
-        child = pytester.spawn_pytest(f"--pdb {p1}")
-        child.expect("Pdb")
-        child.sendline("is_inner")
-        child.expect_exact("False")
-        child.sendline("exceptions 0")
-        child.sendline("is_inner")
-        child.expect_exact("True")
-        child.sendeof()
-        self.flush(child)
-
-    def test_pdb_wrapped_commands_docstrings(self, pytester: Pytester) -> None:
-        p1 = pytester.makepyfile(
-            """
-            def test_1():
-                assert False
-            """
-        )
-
-        child = pytester.spawn_pytest(f"--pdb {p1}")
-        child.expect("Pdb")
-
-        # Verify no undocumented commands
-        child.sendline("help")
-        child.expect("Documented commands")
-        assert "Undocumented commands" not in child.before.decode()
-
-        child.sendline("help continue")
-        child.expect("Continue execution")
-        child.expect("Pdb")
-
-        child.sendline("help debug")
-        child.expect("Enter a recursive debugger")
-        child.expect("Pdb")
-
-        child.sendline("c")
-        child.sendeof()
         self.flush(child)
 
 
@@ -1057,10 +939,7 @@ class TestDebuggingBreakpoints:
         result = pytester.runpytest_subprocess(*args)
         result.stdout.fnmatch_lines(["*1 passed in *"])
 
-    def test_pdb_custom_cls(
-        self, pytester: Pytester, custom_debugger_hook, monkeypatch: MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("PYTHONBREAKPOINT", raising=False)
+    def test_pdb_custom_cls(self, pytester: Pytester, custom_debugger_hook) -> None:
         p1 = pytester.makepyfile(
             """
             def test_nothing():
@@ -1104,10 +983,11 @@ class TestDebuggingBreakpoints:
         result = pytester.runpytest_subprocess(*args)
         result.stdout.fnmatch_lines(["*1 passed in *"])
 
-    def test_sys_breakpoint_interception(
-        self, pytester: Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("PYTHONBREAKPOINT", raising=False)
+    @pytest.mark.skipif(
+        not _ENVIRON_PYTHONBREAKPOINT == "",
+        reason="Requires breakpoint() default value",
+    )
+    def test_sys_breakpoint_interception(self, pytester: Pytester) -> None:
         p1 = pytester.makepyfile(
             """
             def test_1():
@@ -1123,7 +1003,7 @@ class TestDebuggingBreakpoints:
         assert "reading from stdin while output" not in rest
         TestPDB.flush(child)
 
-    @pytest.mark.xfail(reason="#10042", strict=False)
+    @pytest.mark.xfail(reason="#10042")
     def test_pdb_not_altered(self, pytester: Pytester) -> None:
         p1 = pytester.makepyfile(
             """
@@ -1224,7 +1104,7 @@ class TestTraceOption:
 
 
 def test_trace_after_runpytest(pytester: Pytester) -> None:
-    """Test that debugging's pytest_configure is reentrant."""
+    """Test that debugging's pytest_configure is re-entrant."""
     p1 = pytester.makepyfile(
         """
         from _pytest.debugging import pytestPDB
@@ -1255,7 +1135,7 @@ def test_trace_after_runpytest(pytester: Pytester) -> None:
 
 
 def test_quit_with_swallowed_SystemExit(pytester: Pytester) -> None:
-    """Test that debugging's pytest_configure is reentrant."""
+    """Test that debugging's pytest_configure is re-entrant."""
     p1 = pytester.makepyfile(
         """
         def call_pdb_set_trace():
@@ -1283,11 +1163,11 @@ def test_quit_with_swallowed_SystemExit(pytester: Pytester) -> None:
 
 
 @pytest.mark.parametrize("fixture", ("capfd", "capsys"))
-@pytest.mark.xfail(reason="#10042", strict=False)
+@pytest.mark.xfail(reason="#10042")
 def test_pdb_suspends_fixture_capturing(pytester: Pytester, fixture: str) -> None:
     """Using "-s" with pytest should suspend/resume fixture capturing."""
     p1 = pytester.makepyfile(
-        f"""
+        """
         def test_inner({fixture}):
             import sys
 
@@ -1302,7 +1182,9 @@ def test_pdb_suspends_fixture_capturing(pytester: Pytester, fixture: str) -> Non
             out, err = {fixture}.readouterr()
             assert out =="out_inner_before\\nout_inner_after\\n"
             assert err =="err_inner_before\\nerr_inner_after\\n"
-        """
+        """.format(
+            fixture=fixture
+        )
     )
 
     child = pytester.spawn_pytest(str(p1) + " -s")
@@ -1310,7 +1192,8 @@ def test_pdb_suspends_fixture_capturing(pytester: Pytester, fixture: str) -> Non
     child.expect("Pdb")
     before = child.before.decode("utf8")
     assert (
-        f"> PDB set_trace (IO-capturing turned off for fixture {fixture}) >" in before
+        "> PDB set_trace (IO-capturing turned off for fixture %s) >" % (fixture)
+        in before
     )
 
     # Test that capturing is really suspended.
@@ -1326,7 +1209,7 @@ def test_pdb_suspends_fixture_capturing(pytester: Pytester, fixture: str) -> Non
     TestPDB.flush(child)
     assert child.exitstatus == 0
     assert "= 1 passed in" in rest
-    assert f"> PDB continue (IO-capturing resumed for fixture {fixture}) >" in rest
+    assert "> PDB continue (IO-capturing resumed for fixture %s) >" % (fixture) in rest
 
 
 def test_pdbcls_via_local_module(pytester: Pytester) -> None:
@@ -1345,16 +1228,6 @@ def test_pdbcls_via_local_module(pytester: Pytester) -> None:
 
                 def runcall(self, *args, **kwds):
                     print("runcall_called", args, kwds)
-
-                # Methods which we copy the docstring over.
-                def do_debug(self, *args):
-                    pass
-
-                def do_continue(self, *args):
-                    pass
-
-                def do_quit(self, *args):
-                    pass
         """,
     )
     result = pytester.runpytest(
@@ -1382,12 +1255,9 @@ def test_pdbcls_via_local_module(pytester: Pytester) -> None:
     result.stdout.fnmatch_lines(["*runcall_called*", "* 1 passed in *"])
 
 
-@pytest.mark.xfail(
-    sys.version_info >= (3, 14),
-    reason="C-D now quits the test session, rather than failing the test. See https://github.com/python/cpython/issues/124703",
-)
 def test_raises_bdbquit_with_eoferror(pytester: Pytester) -> None:
     """It is not guaranteed that DontReadFromInput's read is called."""
+
     p1 = pytester.makepyfile(
         """
         def input_without_read(*args, **kwargs):
@@ -1400,7 +1270,6 @@ def test_raises_bdbquit_with_eoferror(pytester: Pytester) -> None:
         """
     )
     result = pytester.runpytest(str(p1))
-    result.assert_outcomes(failed=1)
     result.stdout.fnmatch_lines(["E *BdbQuit", "*= 1 failed in*"])
     assert result.ret == 1
 
@@ -1426,16 +1295,6 @@ def test_pdb_wrapper_class_is_reused(pytester: Pytester) -> None:
 
             def set_trace(self, *args):
                 print("set_trace_called", args)
-
-            # Methods which we copy the docstring over.
-            def do_debug(self, *args):
-                pass
-
-            def do_continue(self, *args):
-                pass
-
-            def do_quit(self, *args):
-                pass
         """,
     )
     result = pytester.runpytest(str(p1), "--pdbcls=mypdb:MyPdb", syspathinsert=True)

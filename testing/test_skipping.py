@@ -1,15 +1,12 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
+import sys
 import textwrap
 
-from _pytest._code import ExceptionInfo
+import pytest
 from _pytest.pytester import Pytester
 from _pytest.runner import runtestprotocol
 from _pytest.skipping import evaluate_skip_marks
 from _pytest.skipping import evaluate_xfail_marks
 from _pytest.skipping import pytest_runtest_setup
-import pytest
 
 
 class TestEvaluation:
@@ -76,15 +73,16 @@ class TestEvaluation:
             """@pytest.mark.skipif("not hasattr(os, 'murks')")""",
             """@pytest.mark.skipif(condition="hasattr(os, 'murks')")""",
         ]
-        for i in range(2):
+        for i in range(0, 2):
             item = pytester.getitem(
-                f"""
+                """
                 import pytest
-                {lines[i]}
-                {lines[(i + 1) % 2]}
+                %s
+                %s
                 def test_func():
                     pass
             """
+                % (lines[i], lines[(i + 1) % 2])
             )
             skipped = evaluate_skip_marks(item)
             assert skipped
@@ -197,8 +195,7 @@ class TestEvaluation:
             def pytest_markeval_namespace():
                 return {"arg": "root"}
             """
-            ),
-            encoding="utf-8",
+            )
         )
         root.joinpath("test_root.py").write_text(
             textwrap.dedent(
@@ -209,8 +206,7 @@ class TestEvaluation:
             def test_root():
                 assert False
             """
-            ),
-            encoding="utf-8",
+            )
         )
         foo = root.joinpath("foo")
         foo.mkdir()
@@ -223,8 +219,7 @@ class TestEvaluation:
             def pytest_markeval_namespace():
                 return {"arg": "foo"}
             """
-            ),
-            encoding="utf-8",
+            )
         )
         foo.joinpath("test_foo.py").write_text(
             textwrap.dedent(
@@ -235,8 +230,7 @@ class TestEvaluation:
             def test_foo():
                 assert False
             """
-            ),
-            encoding="utf-8",
+            )
         )
         bar = root.joinpath("bar")
         bar.mkdir()
@@ -249,8 +243,7 @@ class TestEvaluation:
             def pytest_markeval_namespace():
                 return {"arg": "bar"}
             """
-            ),
-            encoding="utf-8",
+            )
         )
         bar.joinpath("test_bar.py").write_text(
             textwrap.dedent(
@@ -261,8 +254,7 @@ class TestEvaluation:
             def test_bar():
                 assert False
             """
-            ),
-            encoding="utf-8",
+            )
         )
 
         reprec = pytester.inline_run("-vs", "--capture=no")
@@ -299,12 +291,13 @@ class TestXFail:
     @pytest.mark.parametrize("strict", [True, False])
     def test_xfail_simple(self, pytester: Pytester, strict: bool) -> None:
         item = pytester.getitem(
-            f"""
+            """
             import pytest
-            @pytest.mark.xfail(strict={strict})
+            @pytest.mark.xfail(strict=%s)
             def test_func():
                 assert 0
         """
+            % strict
         )
         reports = runtestprotocol(item, log=False)
         assert len(reports) == 3
@@ -448,37 +441,11 @@ class TestXFail:
         result = pytester.runpytest(p, "-rx")
         result.stdout.fnmatch_lines(
             [
-                "*test_one*test_this - *NOTRUN* noway",
-                "*test_one*test_this_true - *NOTRUN* condition: True",
+                "*test_one*test_this - reason: *NOTRUN* noway",
+                "*test_one*test_this_true - reason: *NOTRUN* condition: True",
                 "*1 passed*",
             ]
         )
-
-    def test_xfail_not_run_does_not_format_traceback(
-        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        item = pytester.getitem(
-            """
-            import pytest
-
-            @pytest.mark.xfail(run=False, reason="noway")
-            def test_func():
-                assert 0
-            """
-        )
-        getrepr = ExceptionInfo.getrepr
-        styles = []
-
-        def spy_getrepr(self, *args, **kwargs):
-            styles.append(kwargs["style"])
-            return getrepr(self, *args, **kwargs)
-
-        monkeypatch.setattr(ExceptionInfo, "getrepr", spy_getrepr)
-
-        reports = runtestprotocol(item, log=False)
-
-        assert reports[0].skipped
-        assert styles == ["value"]
 
     def test_xfail_not_run_no_setup_run(self, pytester: Pytester) -> None:
         p = pytester.makepyfile(
@@ -518,7 +485,7 @@ class TestXFail:
         result = pytester.runpytest(p)
         result.stdout.fnmatch_lines(["*1 xfailed*"])
         result = pytester.runpytest(p, "-rx")
-        result.stdout.fnmatch_lines(["*XFAIL*test_this*hello*"])
+        result.stdout.fnmatch_lines(["*XFAIL*test_this*reason:*hello*"])
         result = pytester.runpytest(p, "--runxfail")
         result.stdout.fnmatch_lines(["*1 pass*"])
 
@@ -536,7 +503,7 @@ class TestXFail:
         result = pytester.runpytest(p)
         result.stdout.fnmatch_lines(["*1 xfailed*"])
         result = pytester.runpytest(p, "-rx")
-        result.stdout.fnmatch_lines(["*XFAIL*test_this*hello*"])
+        result.stdout.fnmatch_lines(["*XFAIL*test_this*reason:*hello*"])
         result = pytester.runpytest(p, "--runxfail")
         result.stdout.fnmatch_lines(
             """
@@ -628,12 +595,13 @@ class TestXFail:
         self, expected, actual, matchline, pytester: Pytester
     ) -> None:
         p = pytester.makepyfile(
-            f"""
+            """
             import pytest
-            @pytest.mark.xfail(raises={expected})
+            @pytest.mark.xfail(raises=%s)
             def test_raises():
-                raise {actual}()
+                raise %s()
         """
+            % (expected, actual)
         )
         result = pytester.runpytest(p)
         result.stdout.fnmatch_lines([matchline])
@@ -656,14 +624,14 @@ class TestXFail:
     @pytest.mark.parametrize("strict", [True, False])
     def test_strict_xfail(self, pytester: Pytester, strict: bool) -> None:
         p = pytester.makepyfile(
-            f"""
+            """
             import pytest
 
-            @pytest.mark.xfail(reason='unsupported feature', strict={strict})
+            @pytest.mark.xfail(reason='unsupported feature', strict=%s)
             def test_foo():
-                with open('foo_executed', 'w', encoding='utf-8'):
-                    pass  # make sure test executes
+                with open('foo_executed', 'w'): pass  # make sure test executes
         """
+            % strict
         )
         result = pytester.runpytest(p, "-rxX")
         if strict:
@@ -674,7 +642,7 @@ class TestXFail:
             result.stdout.fnmatch_lines(
                 [
                     "*test_strict_xfail*",
-                    "XPASS test_strict_xfail.py::test_foo - unsupported feature",
+                    "XPASS test_strict_xfail.py::test_foo unsupported feature",
                 ]
             )
         assert result.ret == (1 if strict else 0)
@@ -683,13 +651,14 @@ class TestXFail:
     @pytest.mark.parametrize("strict", [True, False])
     def test_strict_xfail_condition(self, pytester: Pytester, strict: bool) -> None:
         p = pytester.makepyfile(
-            f"""
+            """
             import pytest
 
-            @pytest.mark.xfail(False, reason='unsupported feature', strict={strict})
+            @pytest.mark.xfail(False, reason='unsupported feature', strict=%s)
             def test_foo():
                 pass
         """
+            % strict
         )
         result = pytester.runpytest(p, "-rxX")
         result.stdout.fnmatch_lines(["*1 passed*"])
@@ -698,28 +667,29 @@ class TestXFail:
     @pytest.mark.parametrize("strict", [True, False])
     def test_xfail_condition_keyword(self, pytester: Pytester, strict: bool) -> None:
         p = pytester.makepyfile(
-            f"""
+            """
             import pytest
 
-            @pytest.mark.xfail(condition=False, reason='unsupported feature', strict={strict})
+            @pytest.mark.xfail(condition=False, reason='unsupported feature', strict=%s)
             def test_foo():
                 pass
         """
+            % strict
         )
         result = pytester.runpytest(p, "-rxX")
         result.stdout.fnmatch_lines(["*1 passed*"])
         assert result.ret == 0
 
     @pytest.mark.parametrize("strict_val", ["true", "false"])
-    @pytest.mark.parametrize("option_name", ["strict_xfail", "strict"])
     def test_strict_xfail_default_from_file(
-        self, pytester: Pytester, strict_val: str, option_name: str
+        self, pytester: Pytester, strict_val
     ) -> None:
         pytester.makeini(
-            f"""
+            """
             [pytest]
-            {option_name} = {strict_val}
+            xfail_strict = %s
         """
+            % strict_val
         )
         p = pytester.makepyfile(
             """
@@ -792,56 +762,6 @@ class TestXFailwithSetupTeardown:
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*1 xfail*"])
-
-    def test_xfail_call_and_teardown_reports_show_phase(
-        self, pytester: Pytester
-    ) -> None:
-        pytester.makepyfile(
-            test_case="""
-            import pytest
-
-            @pytest.fixture
-            def my_fix():
-                yield
-                raise Exception("teardown")
-
-            @pytest.mark.xfail(reason="Some reason")
-            def test_func(my_fix):
-                raise Exception("call")
-            """
-        )
-
-        result = pytester.runpytest("-rx")
-
-        result.stdout.fnmatch_lines(
-            [
-                "*XFAIL*test_case.py::test_func*",
-                "*XFAIL at teardown of*test_case.py::test_func*",
-            ]
-        )
-
-    def test_xfail_setup_report_shows_phase(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            test_case="""
-            import pytest
-
-            @pytest.fixture
-            def my_fix():
-                raise Exception("setup")
-
-            @pytest.mark.xfail(reason="Some reason")
-            def test_func(my_fix):
-                pass
-            """
-        )
-
-        result = pytester.runpytest("-rx")
-
-        result.stdout.fnmatch_lines(
-            [
-                "*XFAIL at setup of*test_case.py::test_func*",
-            ]
-        )
 
 
 class TestSkip:
@@ -976,12 +896,13 @@ class TestSkipif:
     )
     def test_skipif_reporting(self, pytester: Pytester, params) -> None:
         p = pytester.makepyfile(
-            test_foo=f"""
+            test_foo="""
             import pytest
-            @pytest.mark.skipif({params})
+            @pytest.mark.skipif(%(params)s)
             def test_that():
                 assert 0
         """
+            % dict(params=params)
         )
         result = pytester.runpytest(p, "-s", "-rs")
         result.stdout.fnmatch_lines(["*SKIP*1*test_foo.py*platform*", "*1 skipped*"])
@@ -996,8 +917,7 @@ class TestSkipif:
                 pass
         """
         )
-        with pytest.raises(pytest.skip.Exception):
-            pytest_runtest_setup(item)
+        pytest.raises(pytest.skip.Exception, lambda: pytest_runtest_setup(item))
 
     @pytest.mark.parametrize(
         "marker, msg1, msg2",
@@ -1007,13 +927,15 @@ class TestSkipif:
         self, pytester: Pytester, marker, msg1, msg2
     ) -> None:
         pytester.makepyfile(
-            test_foo=f"""
+            test_foo="""
             import pytest
             @pytest.mark.{marker}(False, reason='first_condition')
             @pytest.mark.{marker}(True, reason='second_condition')
             def test_foobar():
                 assert 1
-        """
+        """.format(
+                marker=marker
+            )
         )
         result = pytester.runpytest("-s", "-rsxX")
         result.stdout.fnmatch_lines(
@@ -1056,85 +978,37 @@ def test_skipif_class(pytester: Pytester) -> None:
     result.stdout.fnmatch_lines(["*2 skipped*"])
 
 
-def test_xfail_subclass_mark_beats_base_class(pytester: Pytester) -> None:
-    """A subclass' ``xfail`` shadows its base class', the way a method's
-    already shadowed its class' (#14329).
-
-    Before #14329 the base class' strict ``xfail`` won, failing the test.
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.mark.xfail(strict=True, raises=ValueError)
-        class TestBase:
-            pass
-
-        @pytest.mark.xfail(reason="child")
-        class TestChild(TestBase):
-            def test_unexpected_pass(self):
-                pass
-        """
-    )
-    result = pytester.runpytest("-rX")
-    result.assert_outcomes(xpassed=1)
-    result.stdout.fnmatch_lines(["XPASS*test_unexpected_pass - child"])
-
-
-def test_skipif_subclass_mark_beats_base_class(pytester: Pytester) -> None:
-    """The first ``skipif`` evaluated is the subclass', so its reason is the
-    one reported (#14329)."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.mark.skipif(True, reason="base")
-        class TestBase:
-            pass
-
-        @pytest.mark.skipif(True, reason="child")
-        class TestChild(TestBase):
-            def test_it(self):
-                pass
-        """
-    )
-    result = pytester.runpytest("-rs")
-    result.assert_outcomes(skipped=1)
-    result.stdout.fnmatch_lines(["SKIPPED*child"])
-
-
 def test_skipped_reasons_functional(pytester: Pytester) -> None:
     pytester.makepyfile(
         test_one="""
             import pytest
-            from helpers import doskip
+            from conftest import doskip
 
-            def setup_function(func):  # LINE 4
-                doskip("setup function")
+            def setup_function(func):
+                doskip()
 
             def test_func():
                 pass
 
-            class TestClass:
+            class TestClass(object):
                 def test_method(self):
-                    doskip("test method")
+                    doskip()
 
-                @pytest.mark.skip("via_decorator")  # LINE 14
+                @pytest.mark.skip("via_decorator")
                 def test_deco(self):
                     assert 0
         """,
-        helpers="""
+        conftest="""
             import pytest, sys
-            def doskip(reason):
+            def doskip():
                 assert sys._getframe().f_lineno == 3
-                pytest.skip(reason)  # LINE 4
+                pytest.skip('test')
         """,
     )
     result = pytester.runpytest("-rs")
     result.stdout.fnmatch_lines_random(
         [
-            "SKIPPED [[]1[]] test_one.py:7: setup function",
-            "SKIPPED [[]1[]] helpers.py:4: test method",
+            "SKIPPED [[]2[]] conftest.py:4: test",
             "SKIPPED [[]1[]] test_one.py:14: via_decorator",
         ]
     )
@@ -1261,13 +1135,24 @@ def test_errors_in_xfail_skip_expressions(pytester: Pytester) -> None:
     """
     )
     result = pytester.runpytest()
+    markline = "                ^"
+    pypy_version_info = getattr(sys, "pypy_version_info", None)
+    if pypy_version_info is not None and pypy_version_info < (6,):
+        markline = markline[5:]
+    elif sys.version_info >= (3, 8) or hasattr(sys, "pypy_version_info"):
+        markline = markline[4:]
 
-    expected = [
-        "*ERROR*test_nameerror*",
-        "*asd*",
-        "",
-        "During handling of the above exception, another exception occurred:",
-    ]
+    if sys.version_info[:2] >= (3, 10):
+        expected = [
+            "*ERROR*test_nameerror*",
+            "*asd*",
+            "",
+            "During handling of the above exception, another exception occurred:",
+        ]
+    else:
+        expected = [
+            "*ERROR*test_nameerror*",
+        ]
 
     expected += [
         "*evaluating*skipif*condition*",
@@ -1275,7 +1160,7 @@ def test_errors_in_xfail_skip_expressions(pytester: Pytester) -> None:
         "*ERROR*test_syntax*",
         "*evaluating*xfail*condition*",
         "    syntax error",
-        "            ^",
+        markline,
         "SyntaxError: invalid syntax",
         "*1 pass*2 errors*",
     ]
@@ -1304,7 +1189,7 @@ def test_default_markers(pytester: Pytester) -> None:
     result.stdout.fnmatch_lines(
         [
             "*skipif(condition, ..., [*], reason=...)*skip*",
-            "*xfail(condition, ..., [*], reason=..., run=True, raises=None, strict=strict_xfail)*expected failure*",
+            "*xfail(condition, ..., [*], reason=..., run=True, raises=None, strict=xfail_strict)*expected failure*",
         ]
     )
 
@@ -1430,7 +1315,7 @@ def test_xfail_item(pytester: Pytester) -> None:
     """
     )
     result = pytester.inline_run()
-    _passed, skipped, failed = result.listoutcomes()
+    passed, skipped, failed = result.listoutcomes()
     assert not failed
     xfailed = [r for r in skipped if hasattr(r, "wasxfail")]
     assert xfailed
@@ -1504,7 +1389,7 @@ def test_mark_xfail_item(pytester: Pytester) -> None:
     """
     )
     result = pytester.inline_run()
-    _passed, skipped, failed = result.listoutcomes()
+    passed, skipped, failed = result.listoutcomes()
     assert not failed
     xfailed = [r for r in skipped if hasattr(r, "wasxfail")]
     assert xfailed
@@ -1532,7 +1417,7 @@ def test_summary_list_after_errors(pytester: Pytester) -> None:
 def test_importorskip() -> None:
     with pytest.raises(
         pytest.skip.Exception,
-        match=r"^could not import 'doesnotexist': No module named .*",
+        match="^could not import 'doesnotexist': No module named .*",
     ):
         pytest.importorskip("doesnotexist")
 
@@ -1551,27 +1436,6 @@ def test_relpath_rootdir(pytester: Pytester) -> None:
     result = pytester.runpytest("-rs", "tests/test_1.py", "--rootdir=tests")
     result.stdout.fnmatch_lines(
         ["SKIPPED [[]1[]] tests/test_1.py:2: unconditional skip"]
-    )
-
-
-def test_skip_from_fixture(pytester: Pytester) -> None:
-    pytester.makepyfile(
-        **{
-            "tests/test_1.py": """
-        import pytest
-        def test_pass(arg):
-            pass
-        @pytest.fixture
-        def arg():
-            condition = True
-            if condition:
-                pytest.skip("Fixture conditional skip")
-            """,
-        }
-    )
-    result = pytester.runpytest("-rs", "tests/test_1.py", "--rootdir=tests")
-    result.stdout.fnmatch_lines(
-        ["SKIPPED [[]1[]] tests/test_1.py:2: Fixture conditional skip"]
     )
 
 
@@ -1603,6 +1467,54 @@ def test_fail_using_reason_works_ok(pytester: Pytester) -> None:
     result.assert_outcomes(failed=1)
 
 
+def test_fail_fails_with_msg_and_reason(pytester: Pytester) -> None:
+    p = pytester.makepyfile(
+        """
+        import pytest
+
+        def test_fail_both_arguments():
+            pytest.fail(reason="foo", msg="bar")
+        """
+    )
+    result = pytester.runpytest(p)
+    result.stdout.fnmatch_lines(
+        "*UsageError: Passing both ``reason`` and ``msg`` to pytest.fail(...) is not permitted.*"
+    )
+    result.assert_outcomes(failed=1)
+
+
+def test_skip_fails_with_msg_and_reason(pytester: Pytester) -> None:
+    p = pytester.makepyfile(
+        """
+        import pytest
+
+        def test_skip_both_arguments():
+            pytest.skip(reason="foo", msg="bar")
+        """
+    )
+    result = pytester.runpytest(p)
+    result.stdout.fnmatch_lines(
+        "*UsageError: Passing both ``reason`` and ``msg`` to pytest.skip(...) is not permitted.*"
+    )
+    result.assert_outcomes(failed=1)
+
+
+def test_exit_with_msg_and_reason_fails(pytester: Pytester) -> None:
+    p = pytester.makepyfile(
+        """
+        import pytest
+
+        def test_exit_both_arguments():
+            pytest.exit(reason="foo", msg="bar")
+        """
+    )
+    result = pytester.runpytest(p)
+    result.stdout.fnmatch_lines(
+        "*UsageError: cannot pass reason and msg to exit(), `msg` is deprecated, use `reason`.*"
+    )
+    result.assert_outcomes(failed=1)
+
+
 def test_exit_with_reason_works_ok(pytester: Pytester) -> None:
     p = pytester.makepyfile(
         """
@@ -1614,98 +1526,3 @@ def test_exit_with_reason_works_ok(pytester: Pytester) -> None:
     )
     result = pytester.runpytest(p)
     result.stdout.fnmatch_lines("*_pytest.outcomes.Exit: foo*")
-
-
-SUSPECT_REASONS = [
-    "sys.version_info < (3, 6)",
-    "sys.platform.startswith('win')",
-    "os.name == 'nt'",
-]
-
-
-@pytest.mark.parametrize("reason", SUSPECT_REASONS)
-def test_skip_reason_looks_like_condition_warns(
-    pytester: Pytester,
-    reason: str,
-) -> None:
-    pytester.makepyfile(
-        f"""
-        import pytest
-
-        @pytest.mark.skip({reason!r})
-        def test_func():
-            pass
-        """
-    )
-    result = pytester.runpytest("-W", "default::pytest.PytestWarning")
-    result.stdout.fnmatch_lines(
-        [
-            "*looks like a condition*Did you mean pytest.mark.skipif ?",
-            "*If intentional, pass reason as a keyword argument to disable this warning.",
-        ]
-    )
-    result.assert_outcomes(skipped=1, warnings=1)
-
-
-@pytest.mark.parametrize("reason", SUSPECT_REASONS)
-def test_skip_reason_looks_like_condition_kwarg(
-    pytester: Pytester,
-    reason: str,
-) -> None:
-    pytester.makepyfile(
-        f"""
-        import pytest
-
-        @pytest.mark.skip({reason=!r})
-        def test_func():
-            pass
-        """
-    )
-    result = pytester.runpytest("-W", "default::pytest.PytestWarning")
-    result.assert_outcomes(skipped=1, warnings=0)
-
-
-@pytest.mark.parametrize(
-    "reason",
-    [
-        "flaky",
-        "not supported on windows",
-        "nothing in particular",
-        "Test is not isolated",
-    ],
-)
-def test_skip_reason_plain_text_does_not_warn(pytester: Pytester, reason: str) -> None:
-    pytester.makepyfile(
-        f"""
-        import pytest
-
-        @pytest.mark.skip({reason!r})
-        def test_func():
-            pass
-        """
-    )
-    result = pytester.runpytest("-W", "default::pytest.PytestWarning")
-    result.assert_outcomes(skipped=1, warnings=0)
-
-
-def test_skip_reason_looks_like_condition_warns_once_per_reason(
-    pytester: Pytester,
-) -> None:
-    """A module- or class-level mark applies to every item, but warns only once."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        pytestmark = pytest.mark.skip("sys.platform == 'win32'")
-
-        def test_a(): pass
-        def test_b(): pass
-
-        @pytest.mark.skip("os.name == 'nt'")
-        class TestClass:
-            def test_c(self): pass
-            def test_d(self): pass
-        """
-    )
-    result = pytester.runpytest("-W", "default::pytest.PytestWarning")
-    result.assert_outcomes(skipped=4, warnings=2)

@@ -14,7 +14,7 @@ Thanks to all who contributed to this release, among them:
 * Anthony Sottile
 * Barney Gale
 * Bruno Oliveira
-* Freya Bruhin
+* Florian Bruhin
 * Floris Bruynooghe
 * Ionel Cristian Mărieș
 * Katerina Koukiou

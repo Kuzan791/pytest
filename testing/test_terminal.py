@@ -1,23 +1,22 @@
-# mypy: allow-untyped-defs
 """Terminal reporting of the full testing process."""
-
-from __future__ import annotations
-
-from io import StringIO
+import collections
 import os
-from pathlib import Path
 import sys
 import textwrap
+from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
-from typing import Literal
-from typing import NamedTuple
-from unittest import mock
+from typing import Dict
+from typing import List
+from typing import Tuple
 
 import pluggy
 
-from _pytest._io.wcwidth import wcswidth
 import _pytest.config
+import _pytest.terminal
+import pytest
+from _pytest._io.wcwidth import wcswidth
 from _pytest.config import Config
 from _pytest.config import ExitCode
 from _pytest.monkeypatch import MonkeyPatch
@@ -25,21 +24,15 @@ from _pytest.pytester import Pytester
 from _pytest.reports import BaseReport
 from _pytest.reports import CollectReport
 from _pytest.reports import TestReport
-import _pytest.terminal
 from _pytest.terminal import _folded_skips
 from _pytest.terminal import _format_trimmed
 from _pytest.terminal import _get_line_with_reprcrash_message
 from _pytest.terminal import _get_raw_skip_reason
 from _pytest.terminal import _plugin_nameversions
 from _pytest.terminal import getreportopt
-from _pytest.terminal import TerminalProgressPlugin
 from _pytest.terminal import TerminalReporter
-import pytest
 
-
-class DistInfo(NamedTuple):
-    project_name: str
-    version: int
+DistInfo = collections.namedtuple("DistInfo", ["project_name", "version"])
 
 
 TRANS_FNMATCH = str.maketrans({"[": "[[]", "]": "[]]"})
@@ -52,7 +45,7 @@ class Option:
     @property
     def args(self):
         values = []
-        values.append(f"--verbosity={self.verbosity}")
+        values.append("--verbosity=%d" % self.verbosity)
         return values
 
 
@@ -115,174 +108,6 @@ class TestTerminal:
             ["    def test_func():", ">       assert 0", "E       assert 0"]
         )
 
-    def test_console_output_style_times_with_skipped_and_passed(
-        self, pytester: Pytester
-    ) -> None:
-        pytester.makepyfile(
-            test_repro="""
-                def test_hello():
-                    pass
-            """,
-            test_repro_skip="""
-                import pytest
-                pytest.importorskip("fakepackage_does_not_exist")
-            """,
-        )
-        result = pytester.runpytest(
-            "test_repro.py",
-            "test_repro_skip.py",
-            "-o",
-            "console_output_style=times",
-        )
-
-        result.stdout.fnmatch_lines("* 1 passed, 1 skipped in *")
-
-        combined = "\n".join(result.stdout.lines + result.stderr.lines)
-        assert "INTERNALERROR" not in combined
-
-    def test_console_output_style_times_with_subtests(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            test_repro="""
-                def test_subtests(subtests):
-                    for i in range(2):
-                        with subtests.test(i=i):
-                            pass
-            """
-        )
-        result = pytester.runpytest(
-            "test_repro.py",
-            "-v",
-            "-o",
-            "console_output_style=times",
-            "-o",
-            "verbosity_subtests=1",
-        )
-
-        # Check that we got positive/non-zero timing info for subtests and the parent PASSED line.
-        # We check that it does not show "0.000us".
-        lines = result.stdout.lines
-        subpassed_lines = [
-            line_content for line_content in lines if "SUBPASSED" in line_content
-        ]
-        passed_lines = [
-            line_content
-            for line_content in lines
-            if "PASSED" in line_content and "SUBPASSED" not in line_content
-        ]
-        assert len(subpassed_lines) == 2
-        assert len(passed_lines) == 1
-        for line in subpassed_lines + passed_lines:
-            assert "0.000us" not in line
-
-    def test_console_output_style_times_with_subtests_xdist(
-        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        pytest.importorskip("xdist")
-        monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
-        pytester.makepyfile(
-            test_repro="""
-                def test_subtests(subtests):
-                    for i in range(2):
-                        with subtests.test(i=i):
-                            pass
-            """
-        )
-        result = pytester.runpytest(
-            "test_repro.py",
-            "-n2",
-            "-v",
-            "-o",
-            "console_output_style=times",
-            "-o",
-            "verbosity_subtests=1",
-        )
-
-        lines = result.stdout.lines
-        subpassed_lines = [
-            line_content for line_content in lines if "SUBPASSED" in line_content
-        ]
-        passed_lines = [
-            line_content
-            for line_content in lines
-            if "PASSED" in line_content and "SUBPASSED" not in line_content
-        ]
-        assert len(subpassed_lines) == 2
-        assert len(passed_lines) == 1
-        for line in subpassed_lines + passed_lines:
-            assert "0.000us" not in line
-
-    def test_console_output_style_times_slow_teardown_does_not_leak(
-        self, pytester: Pytester
-    ) -> None:
-        pytester.makepyfile(
-            test_repro="""
-                import time, pytest
-
-                @pytest.fixture
-                def slow_td():
-                    yield
-                    time.sleep(0.3)
-
-                def test_a1(slow_td):
-                    pass
-
-                def test_a2():
-                    pass
-            """
-        )
-        result = pytester.runpytest(
-            "test_repro.py",
-            "-v",
-            "-o",
-            "console_output_style=times",
-        )
-        lines = result.stdout.lines
-        a2_lines = [line for line in lines if "test_a2 PASSED" in line]
-        assert len(a2_lines) == 1
-        # The teardown duration of test_a1 (300ms) should not leak into test_a2.
-        # A leak shows up as at least 0.3s; anything below that is test_a2's own
-        # time, which can reach ~0.25s on slow CI runners (Windows).
-        duration_str = a2_lines[0].split()[-1]
-        if duration_str.endswith("us"):
-            dur_seconds = float(duration_str[:-2]) / 1_000_000
-        elif duration_str.endswith("ms"):
-            dur_seconds = float(duration_str[:-2]) / 1_000
-        elif duration_str.endswith("s"):
-            dur_seconds = float(duration_str[:-1])
-        else:
-            dur_seconds = 0.0
-        assert dur_seconds < 0.3
-
-    def test_progress_information_message_no_current_report(
-        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        item = pytester.getitem("def test_func(): pass")
-        tr = TerminalReporter(item.config)
-        monkeypatch.setattr(tr.config, "get_verbosity", lambda *args, **kwargs: 1)
-        tr._show_progress_info = "times"
-
-        class MockSession:
-            testscollected = 1
-            items = [item]
-
-        tr._session = MockSession()  # type: ignore[assignment]
-
-        from _pytest.reports import TestReport
-
-        rep = TestReport(
-            nodeid=item.nodeid,
-            location=item.location,
-            keywords={},
-            outcome="passed",
-            longrepr=None,
-            when="call",
-            duration=0.123,
-        )
-        tr.stats.setdefault("passed", []).append(rep)
-
-        msg = tr._get_progress_information_message()
-        assert msg == " 123.0ms"
-
     def test_internalerror(self, pytester: Pytester, linecomp) -> None:
         modcol = pytester.getmodulecol("def test_one(): pass")
         rep = TerminalReporter(modcol.config, file=linecomp.stringio)
@@ -330,6 +155,7 @@ class TestTerminal:
         self, pytester: Pytester, monkeypatch: MonkeyPatch
     ) -> None:
         """Test for "collecting" being updated after 0.5s"""
+
         pytester.makepyfile(
             **{
                 "test1.py": """
@@ -418,8 +244,7 @@ class TestTerminal:
                     def test_method(self):
                         pass
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         result = pytester.runpytest("-vv")
         assert result.ret == 0
@@ -497,17 +322,16 @@ class TestTerminal:
         tr.rewrite("hey", erase=True)
         assert f.getvalue() == "hello" + "\r" + "hey" + (6 * " ")
 
-    @pytest.mark.parametrize("category", ["foo", "failed", "error", "passed"])
     def test_report_teststatus_explicit_markup(
-        self, monkeypatch: MonkeyPatch, pytester: Pytester, color_mapping, category: str
+        self, monkeypatch: MonkeyPatch, pytester: Pytester, color_mapping
     ) -> None:
         """Test that TerminalReporter handles markup explicitly provided by
         a pytest_report_teststatus hook."""
         monkeypatch.setenv("PY_COLORS", "1")
         pytester.makeconftest(
-            f"""
+            """
             def pytest_report_teststatus(report):
-                return {category!r}, 'F', ('FOO', {{'red': True}})
+                return 'foo', 'F', ('FOO', {'red': True})
         """
         )
         pytester.makepyfile(
@@ -516,9 +340,7 @@ class TestTerminal:
                 pass
         """
         )
-
         result = pytester.runpytest("-v")
-        assert not result.stderr.lines
         result.stdout.fnmatch_lines(
             color_mapping.format_for_fnmatch(["*{red}FOO{reset}*"])
         )
@@ -528,7 +350,7 @@ class TestTerminal:
             """
             import pytest
 
-            @pytest.mark.skip(reason="one two three")
+            @pytest.mark.skip(reason="123")
             def test_1():
                 pass
 
@@ -565,13 +387,13 @@ class TestTerminal:
                 pytest.xfail("It's 🕙 o'clock")
 
             @pytest.mark.skip(
-                reason="1 cannot do foobar because baz is missing due to I don't know what"
+                reason="cannot do foobar because baz is missing due to I don't know what"
             )
             def test_long_skip():
                 pass
 
             @pytest.mark.xfail(
-                reason="2 cannot do foobar because baz is missing due to I don't know what"
+                reason="cannot do foobar because baz is missing due to I don't know what"
             )
             def test_long_xfail():
                 print(1 / 0)
@@ -579,7 +401,7 @@ class TestTerminal:
         )
 
         common_output = [
-            "test_verbose_skip_reason.py::test_1 SKIPPED (one two three) *",
+            "test_verbose_skip_reason.py::test_1 SKIPPED (123) *",
             "test_verbose_skip_reason.py::test_2 XPASS (456) *",
             "test_verbose_skip_reason.py::test_3 XFAIL (789) *",
             "test_verbose_skip_reason.py::test_4 XFAIL  *",
@@ -593,35 +415,27 @@ class TestTerminal:
 
         result = pytester.runpytest("-v")
         result.stdout.fnmatch_lines(
-            [
-                *common_output,
-                "test_verbose_skip_reason.py::test_long_skip SKIPPED (1 cannot *...) *",
-                "test_verbose_skip_reason.py::test_long_xfail XFAIL (2 cannot *...) *",
+            common_output
+            + [
+                "test_verbose_skip_reason.py::test_long_skip SKIPPED (cannot *...) *",
+                "test_verbose_skip_reason.py::test_long_xfail XFAIL (cannot *...) *",
             ]
         )
 
         result = pytester.runpytest("-vv")
         result.stdout.fnmatch_lines(
-            [
-                *common_output,
-                "test_verbose_skip_reason.py::test_long_skip SKIPPED"
-                " (1 cannot do foobar",
-                "because baz is missing due to I don't know what) *",
-                "test_verbose_skip_reason.py::test_long_xfail XFAIL"
-                " (2 cannot do foobar",
-                "because baz is missing due to I don't know what) *",
+            common_output
+            + [
+                (
+                    "test_verbose_skip_reason.py::test_long_skip SKIPPED"
+                    " (cannot do foobar because baz is missing due to I don't know what) *"
+                ),
+                (
+                    "test_verbose_skip_reason.py::test_long_xfail XFAIL"
+                    " (cannot do foobar because baz is missing due to I don't know what) *"
+                ),
             ]
         )
-
-    @pytest.mark.parametrize("isatty", [True, False])
-    def test_isatty(self, pytester: Pytester, monkeypatch, isatty: bool) -> None:
-        config = pytester.parseconfig()
-        f = StringIO()
-        monkeypatch.setattr(f, "isatty", lambda: isatty)
-        tr = TerminalReporter(config, f)
-        assert tr.isatty() == isatty
-        # It was incorrectly implemented as a boolean so we still support using it as one.
-        assert bool(tr.isatty) == isatty
 
 
 class TestCollectonly:
@@ -634,11 +448,7 @@ class TestCollectonly:
         )
         result = pytester.runpytest("--collect-only")
         result.stdout.fnmatch_lines(
-            [
-                "<Dir test_collectonly_basic0>",
-                "  <Module test_collectonly_basic.py>",
-                "    <Function test_func>",
-            ]
+            ["<Module test_collectonly_basic.py>", "  <Function test_func>"]
         )
 
     def test_collectonly_skipped_module(self, pytester: Pytester) -> None:
@@ -667,15 +477,14 @@ class TestCollectonly:
         result = pytester.runpytest("--collect-only", "--verbose")
         result.stdout.fnmatch_lines(
             [
-                "<Dir test_collectonly_displays_test_description0>",
-                "  <YamlFile test1.yaml>",
-                "    <YamlItem test1.yaml>",
-                "  <Module test_collectonly_displays_test_description.py>",
-                "    <Function test_with_description>",
-                "      This test has a description.",
-                "      ",
-                "      more1.",
-                "        more2.",
+                "<YamlFile test1.yaml>",
+                "  <YamlItem test1.yaml>",
+                "<Module test_collectonly_displays_test_description.py>",
+                "  <Function test_with_description>",
+                "    This test has a description.",
+                "    ",
+                "    more1.",
+                "      more2.",
             ],
             consecutive=True,
         )
@@ -913,12 +722,12 @@ class TestTerminalFunctional:
         )
         assert result.ret == 0
 
-    def test_deselected_with_hook_wrapper(self, pytester: Pytester) -> None:
+    def test_deselected_with_hookwrapper(self, pytester: Pytester) -> None:
         pytester.makeconftest(
             """
             import pytest
 
-            @pytest.hookimpl(wrapper=True)
+            @pytest.hookimpl(hookwrapper=True)
             def pytest_collection_modifyitems(config, items):
                 yield
                 deselected = items.pop()
@@ -1040,7 +849,6 @@ class TestTerminalFunctional:
         self, monkeypatch: MonkeyPatch, pytester: Pytester, request
     ) -> None:
         monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
-        monkeypatch.delenv("PYTEST_PLUGINS", raising=False)
         pytester.makepyfile(
             """
             def test_passes():
@@ -1052,7 +860,13 @@ class TestTerminalFunctional:
         result.stdout.fnmatch_lines(
             [
                 "*===== test session starts ====*",
-                f"platform {sys.platform} -- Python {verinfo}*pytest-{pytest.__version__}**pluggy-{pluggy.__version__}",
+                "platform %s -- Python %s*pytest-%s**pluggy-%s"
+                % (
+                    sys.platform,
+                    verinfo,
+                    pytest.__version__,
+                    pluggy.__version__,
+                ),
                 "*test_header_trailer_info.py .*",
                 "=* 1 passed*in *.[0-9][0-9]s *=",
             ]
@@ -1073,7 +887,13 @@ class TestTerminalFunctional:
         result = pytester.runpytest("--no-header")
         verinfo = ".".join(map(str, sys.version_info[:3]))
         result.stdout.no_fnmatch_line(
-            f"platform {sys.platform} -- Python {verinfo}*pytest-{pytest.__version__}**pluggy-{pluggy.__version__}"
+            "platform %s -- Python %s*pytest-%s**pluggy-%s"
+            % (
+                sys.platform,
+                verinfo,
+                pytest.__version__,
+                pluggy.__version__,
+            )
         )
         if request.config.pluginmanager.list_plugin_distinfo():
             result.stdout.no_fnmatch_line("plugins: *")
@@ -1082,14 +902,14 @@ class TestTerminalFunctional:
         pytester.path.joinpath("tests").mkdir()
         pytester.path.joinpath("gui").mkdir()
 
-        # no configuration file
+        # no ini file
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["rootdir: *test_header0"])
 
         # with configfile
         pytester.makeini("""[pytest]""")
         result = pytester.runpytest()
-        result.stdout.fnmatch_lines(["rootdir: *test_header0", "configfile: tox.ini"])
+        result.stdout.fnmatch_lines(["rootdir: *test_header0, configfile: tox.ini"])
 
         # with testpaths option, and not passing anything in the command-line
         pytester.makeini(
@@ -1100,31 +920,33 @@ class TestTerminalFunctional:
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(
-            ["rootdir: *test_header0", "configfile: tox.ini", "testpaths: tests, gui"]
+            ["rootdir: *test_header0, configfile: tox.ini, testpaths: tests, gui"]
         )
 
         # with testpaths option, passing directory in command-line: do not show testpaths then
         result = pytester.runpytest("tests")
-        result.stdout.fnmatch_lines(["rootdir: *test_header0", "configfile: tox.ini"])
+        result.stdout.fnmatch_lines(["rootdir: *test_header0, configfile: tox.ini"])
 
     def test_header_absolute_testpath(
         self, pytester: Pytester, monkeypatch: MonkeyPatch
     ) -> None:
-        """Regression test for #7814."""
+        """Regresstion test for #7814."""
         tests = pytester.path.joinpath("tests")
         tests.mkdir()
         pytester.makepyprojecttoml(
-            f"""
+            """
             [tool.pytest.ini_options]
-            testpaths = ['{tests}']
-        """
+            testpaths = ['{}']
+        """.format(
+                tests
+            )
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(
             [
-                "rootdir: *absolute_testpath0",
-                "configfile: pyproject.toml",
-                f"testpaths: {tests}",
+                "rootdir: *absolute_testpath0, configfile: pyproject.toml, testpaths: {}".format(
+                    tests
+                )
             ]
         )
 
@@ -1158,21 +980,6 @@ class TestTerminalFunctional:
         result = pytester.runpytest(p1, "--no-summary")
         result.stdout.no_fnmatch_line("*= FAILURES =*")
 
-    def test_no_summary_still_runs_terminal_summary_hook(
-        self, pytester: Pytester
-    ) -> None:
-        """--no-summary must not skip pytest_terminal_summary for plugins (#14724)."""
-        pytester.makeconftest(
-            """
-            def pytest_terminal_summary(terminalreporter, exitstatus, config):
-                terminalreporter.write_line("PLUGIN_TERMINAL_SUMMARY_RAN")
-            """
-        )
-        p1 = pytester.makepyfile("def test_ok(): assert True")
-        result = pytester.runpytest(p1, "--no-summary")
-        result.stdout.fnmatch_lines(["PLUGIN_TERMINAL_SUMMARY_RAN"])
-        result.stdout.no_fnmatch_line("*= FAILURES =*")
-
     def test_showlocals(self, pytester: Pytester) -> None:
         p1 = pytester.makepyfile(
             """
@@ -1190,22 +997,6 @@ class TestTerminalFunctional:
                 "y* = 'xxxxxx*",
             ]
         )
-
-    def test_noshowlocals_addopts_override(self, pytester: Pytester) -> None:
-        pytester.makeini("[pytest]\naddopts=--showlocals")
-        p1 = pytester.makepyfile(
-            """
-            def test_noshowlocals():
-                x = 3
-                y = "x" * 5000
-                assert 0
-        """
-        )
-
-        # Override global --showlocals for py.test via arg
-        result = pytester.runpytest(p1, "--no-showlocals")
-        result.stdout.no_fnmatch_line("x* = 3")
-        result.stdout.no_fnmatch_line("y* = 'xxxxxx*")
 
     def test_showlocals_short(self, pytester: Pytester) -> None:
         p1 = pytester.makepyfile(
@@ -1239,6 +1030,10 @@ class TestTerminalFunctional:
             class TestClass(object):
                 def test_skip(self):
                     pytest.skip("hello")
+            def test_gen():
+                def check(x):
+                    assert x == 1
+                yield check, 0
         """
         )
 
@@ -1251,6 +1046,7 @@ class TestTerminalFunctional:
                 "*test_verbose_reporting.py::test_fail *FAIL*",
                 "*test_verbose_reporting.py::test_pass *PASS*",
                 "*test_verbose_reporting.py::TestClass::test_skip *SKIP*",
+                "*test_verbose_reporting.py::test_gen *XFAIL*",
             ]
         )
         assert result.ret == 1
@@ -1342,49 +1138,11 @@ class TestTerminalFunctional:
         result.stdout.fnmatch_lines([expected])
         assert result.stdout.lines.count(expected) == 1
 
-    def test_summary_s_folded(self, pytester: Pytester) -> None:
-        """Test that skipped tests are correctly folded"""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.mark.parametrize("param", [True, False])
-            @pytest.mark.skip("Some reason")
-            def test(param):
-                pass
-            """
-        )
-        result = pytester.runpytest("-rs")
-        expected = "SKIPPED [2] test_summary_s_folded.py:3: Some reason"
-        result.stdout.fnmatch_lines([expected])
-        assert result.stdout.lines.count(expected) == 1
-
-    def test_summary_s_unfolded(self, pytester: Pytester) -> None:
-        """Test that skipped tests are not folded if --no-fold-skipped is set"""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.mark.parametrize("param", [True, False])
-            @pytest.mark.skip("Some reason")
-            def test(param):
-                pass
-            """
-        )
-        result = pytester.runpytest("-rs", "--no-fold-skipped")
-        expected = [
-            "SKIPPED test_summary_s_unfolded.py::test[True] - Skipped: Some reason",
-            "SKIPPED test_summary_s_unfolded.py::test[False] - Skipped: Some reason",
-        ]
-        result.stdout.fnmatch_lines(expected)
-        assert result.stdout.lines.count(expected[0]) == 1
-        assert result.stdout.lines.count(expected[1]) == 1
-
 
 @pytest.mark.parametrize(
     ("use_ci", "expected_message"),
     (
-        (True, f"- AssertionError: {'this_failed' * 100}"),
+        (True, f"- AssertionError: {'this_failed'*100}"),
         (False, "- AssertionError: this_failedt..."),
     ),
     ids=("on CI", "not on CI"),
@@ -1469,41 +1227,6 @@ def test_pass_output_reporting(pytester: Pytester) -> None:
     )
 
 
-def test_pass_output_reporting_teardown_per_test(pytester: Pytester) -> None:
-    """Each test's captured teardown output is shown under that test (#15406)."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture(autouse=True)
-        def fix(request):
-            yield
-            print(f"teardown {request.node.name}")
-
-        def test_a():
-            print("call a")
-
-        def test_b():
-            print("call b")
-    """
-    )
-    result = pytester.runpytest("-rP")
-    result.stdout.fnmatch_lines(
-        [
-            "*_ test_a _*",
-            "call a",
-            "*- Captured stdout teardown -*",
-            "teardown test_a",
-            "*_ test_b _*",
-            "call b",
-            "*- Captured stdout teardown -*",
-            "teardown test_b",
-        ],
-        consecutive=False,
-    )
-    assert result.stdout.str().count("teardown test_") == 2
-
-
 def test_color_yes(pytester: Pytester, color_mapping) -> None:
     p1 = pytester.makepyfile(
         """
@@ -1526,14 +1249,14 @@ def test_color_yes(pytester: Pytester, color_mapping) -> None:
                 "=*= FAILURES =*=",
                 "{red}{bold}_*_ test_this _*_{reset}",
                 "",
-                "    {reset}{kw}def{hl-reset}{kwspace}{function}test_this{hl-reset}():{endline}",
-                ">       fail(){endline}",
+                "    {kw}def{hl-reset} {function}test_this{hl-reset}():",
+                ">       fail()",
                 "",
                 "{bold}{red}test_color_yes.py{reset}:5: ",
                 "_ _ * _ _*",
                 "",
-                "    {reset}{kw}def{hl-reset}{kwspace}{function}fail{hl-reset}():{endline}",
-                ">       {kw}assert{hl-reset} {number}0{hl-reset}{endline}",
+                "    {kw}def{hl-reset} {function}fail{hl-reset}():",
+                ">       {kw}assert{hl-reset} {number}0{hl-reset}",
                 "{bold}{red}E       assert 0{reset}",
                 "",
                 "{bold}{red}test_color_yes.py{reset}:2: AssertionError",
@@ -1553,9 +1276,9 @@ def test_color_yes(pytester: Pytester, color_mapping) -> None:
                 "=*= FAILURES =*=",
                 "{red}{bold}_*_ test_this _*_{reset}",
                 "{bold}{red}test_color_yes.py{reset}:5: in test_this",
-                "    {reset}fail(){endline}",
+                "    fail()",
                 "{bold}{red}test_color_yes.py{reset}:2: in fail",
-                "    {reset}{kw}assert{hl-reset} {number}0{hl-reset}{endline}",
+                "    {kw}assert{hl-reset} {number}0{hl-reset}",
                 "{bold}{red}E   assert 0{reset}",
                 "{red}=*= {red}{bold}1 failed{reset}{red} in *s{reset}{red} =*={reset}",
             ]
@@ -1688,7 +1411,7 @@ def test_tbstyle_short(pytester: Pytester) -> None:
     s = result.stdout.str()
     assert "arg = 42" not in s
     assert "x = 0" not in s
-    result.stdout.fnmatch_lines([f"*{p.name}:8*", "    assert x", "E   assert*"])
+    result.stdout.fnmatch_lines(["*%s:8*" % p.name, "    assert x", "E   assert*"])
     result = pytester.runpytest()
     s = result.stdout.str()
     assert "x = 0" in s
@@ -1764,8 +1487,8 @@ class TestGenericReporting:
         """
         )
         for tbopt in ["long", "short", "no"]:
-            print(f"testing --tb={tbopt}...")
-            result = pytester.runpytest("-rN", f"--tb={tbopt}")
+            print("testing --tb=%s..." % tbopt)
+            result = pytester.runpytest("-rN", "--tb=%s" % tbopt)
             s = result.stdout.str()
             if tbopt == "long":
                 assert "print(6*7)" in s
@@ -1778,19 +1501,6 @@ class TestGenericReporting:
                 assert "FAILURES" not in s
                 assert "--calling--" not in s
                 assert "IndexError" not in s
-
-    def test_tb_line_show_capture(self, pytester: Pytester, option) -> None:
-        output_to_capture = "help! let me out!"
-        pytester.makepyfile(
-            f"""
-            import pytest
-            def test_fail():
-                print('{output_to_capture}')
-                assert False
-            """
-        )
-        result = pytester.runpytest("--tb=line")
-        result.stdout.fnmatch_lines(["*- Captured stdout call -*", output_to_capture])
 
     def test_tb_crashline(self, pytester: Pytester, option) -> None:
         p = pytester.makepyfile(
@@ -1808,23 +1518,10 @@ class TestGenericReporting:
         result = pytester.runpytest("--tb=line")
         bn = p.name
         result.stdout.fnmatch_lines(
-            [f"*{bn}:3: IndexError*", f"*{bn}:8: AssertionError: hello*"]
+            ["*%s:3: IndexError*" % bn, "*%s:8: AssertionError: hello*" % bn]
         )
         s = result.stdout.str()
         assert "def test_func2" not in s
-
-    def test_tb_crashline_pytrace_false(self, pytester: Pytester, option) -> None:
-        p = pytester.makepyfile(
-            """
-            import pytest
-            def test_func1():
-                pytest.fail('test_func1', pytrace=False)
-        """
-        )
-        result = pytester.runpytest("--tb=line")
-        result.stdout.str()
-        bn = p.name
-        result.stdout.fnmatch_lines([f"*{bn}:3: Failed: test_func1"])
 
     def test_pytest_report_header(self, pytester: Pytester, option) -> None:
         pytester.makeconftest(
@@ -1839,8 +1536,7 @@ class TestGenericReporting:
             """
 def pytest_report_header(config, start_path):
     return ["line1", str(start_path)]
-""",
-            encoding="utf-8",
+"""
         )
         result = pytester.runpytest("a")
         result.stdout.fnmatch_lines(["*hello: 42*", "line1", str(pytester.path)])
@@ -1944,7 +1640,7 @@ def test_fdopen_kept_alive_issue124(pytester: Pytester) -> None:
         import os, sys
         k = []
         def test_open_file_and_keep_alive(capfd):
-            stdout = os.fdopen(1, 'w', buffering=1, encoding='utf-8')
+            stdout = os.fdopen(1, 'w', 1)
             k.append(stdout)
 
         def test_close_kept_alive_file():
@@ -2073,7 +1769,7 @@ def test_terminal_no_summary_warnings_header_once(pytester: Pytester) -> None:
 
 @pytest.fixture(scope="session")
 def tr() -> TerminalReporter:
-    config = _pytest.config._prepareconfig([])
+    config = _pytest.config._prepareconfig()
     return TerminalReporter(config)
 
 
@@ -2209,9 +1905,9 @@ def tr() -> TerminalReporter:
 )
 def test_summary_stats(
     tr: TerminalReporter,
-    exp_line: list[tuple[str, dict[str, bool]]],
+    exp_line: List[Tuple[str, Dict[str, bool]]],
     exp_color: str,
-    stats_arg: dict[str, list[object]],
+    stats_arg: Dict[str, List[object]],
 ) -> None:
     tr.stats = stats_arg
 
@@ -2225,7 +1921,7 @@ def test_summary_stats(
     # Reset cache.
     tr._main_color = None
 
-    print(f"Based on stats: {stats_arg}")
+    print("Based on stats: %s" % stats_arg)
     print(f'Expect summary: "{exp_line}"; with color "{exp_color}"')
     (line, color) = tr.build_summary_stats_line()
     print(f'Actually got:   "{line}"; with color "{color}"')
@@ -2272,9 +1968,9 @@ class TestClassicOutputStyle:
         result = pytester.runpytest("-o", "console_output_style=classic")
         result.stdout.fnmatch_lines(
             [
-                f"sub{os.sep}test_three.py .F.",
                 "test_one.py .",
                 "test_two.py F",
+                f"sub{os.sep}test_three.py .F.",
                 "*2 failed, 3 passed in*",
             ]
         )
@@ -2283,31 +1979,18 @@ class TestClassicOutputStyle:
         result = pytester.runpytest("-o", "console_output_style=classic", "-v")
         result.stdout.fnmatch_lines(
             [
+                "test_one.py::test_one PASSED",
+                "test_two.py::test_two FAILED",
                 f"sub{os.sep}test_three.py::test_three_1 PASSED",
                 f"sub{os.sep}test_three.py::test_three_2 FAILED",
                 f"sub{os.sep}test_three.py::test_three_3 PASSED",
-                "test_one.py::test_one PASSED",
-                "test_two.py::test_two FAILED",
                 "*2 failed, 3 passed in*",
             ]
         )
 
     def test_quiet(self, pytester: Pytester, test_files) -> None:
         result = pytester.runpytest("-o", "console_output_style=classic", "-q")
-        result.stdout.fnmatch_lines([".F..F", "*2 failed, 3 passed in*"])
-
-
-def test_console_output_style_invalid(pytester: Pytester) -> None:
-    """An invalid console_output_style fails with a clean usage error."""
-    result = pytester.runpytest("-o", "console_output_style=fancy")
-    assert result.ret == ExitCode.USAGE_ERROR
-    result.stderr.fnmatch_lines(
-        [
-            "*ERROR: *config option 'console_output_style' expects one of "
-            "'classic' | 'progress' | 'count' | 'times' | "
-            "'progress-even-when-capture-no', got 'fancy'"
-        ]
-    )
+        result.stdout.fnmatch_lines([".F.F.", "*2 failed, 3 passed in*"])
 
 
 class TestProgressOutputStyle:
@@ -2328,21 +2011,6 @@ class TestProgressOutputStyle:
                 import pytest
                 @pytest.mark.parametrize('i', range(5))
                 def test_foobar(i): pass
-            """,
-        )
-
-    @pytest.fixture
-    def more_tests_files(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            test_bar="""
-                import pytest
-                @pytest.mark.parametrize('i', range(30))
-                def test_bar(i): pass
-            """,
-            test_foo="""
-                import pytest
-                @pytest.mark.parametrize('i', range(5))
-                def test_foo(i): pass
             """,
         )
 
@@ -2442,52 +2110,6 @@ class TestProgressOutputStyle:
             ]
         )
 
-    def test_times(self, many_tests_files, pytester: Pytester) -> None:
-        pytester.makeini(
-            """
-            [pytest]
-            console_output_style = times
-        """
-        )
-        output = pytester.runpytest()
-        output.stdout.re_match_lines(
-            [
-                r"test_bar.py \.{10} \s+ \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2}$",
-                r"test_foo.py \.{5} \s+ \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2}$",
-                r"test_foobar.py \.{5} \s+ \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2}$",
-            ]
-        )
-
-    def test_times_multiline(
-        self, more_tests_files, monkeypatch, pytester: Pytester
-    ) -> None:
-        monkeypatch.setenv("COLUMNS", "40")
-        pytester.makeini(
-            """
-            [pytest]
-            console_output_style = times
-        """
-        )
-        output = pytester.runpytest()
-        output.stdout.re_match_lines(
-            [
-                r"test_bar.py ...................",
-                r"........... \s+ \d{1,4}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2}$",
-                r"test_foo.py \.{5} \s+ \d{1,4}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2}$",
-            ],
-            consecutive=True,
-        )
-
-    def test_times_none_collected(self, pytester: Pytester) -> None:
-        pytester.makeini(
-            """
-            [pytest]
-            console_output_style = times
-        """
-        )
-        output = pytester.runpytest()
-        assert output.ret == ExitCode.NO_TESTS_COLLECTED
-
     def test_verbose(self, many_tests_files, pytester: Pytester) -> None:
         output = pytester.runpytest("-v")
         output.stdout.re_match_lines(
@@ -2511,22 +2133,6 @@ class TestProgressOutputStyle:
                 r"test_bar.py::test_bar\[0\] PASSED \s+ \[ 1/20\]",
                 r"test_foo.py::test_foo\[4\] PASSED \s+ \[15/20\]",
                 r"test_foobar.py::test_foobar\[4\] PASSED \s+ \[20/20\]",
-            ]
-        )
-
-    def test_verbose_times(self, many_tests_files, pytester: Pytester) -> None:
-        pytester.makeini(
-            """
-            [pytest]
-            console_output_style = times
-        """
-        )
-        output = pytester.runpytest("-v")
-        output.stdout.re_match_lines(
-            [
-                r"test_bar.py::test_bar\[0\] PASSED \s+ \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2}$",
-                r"test_foo.py::test_foo\[4\] PASSED \s+ \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2}$",
-                r"test_foobar.py::test_foobar\[4\] PASSED \s+ \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2}$",
             ]
         )
 
@@ -2582,26 +2188,6 @@ class TestProgressOutputStyle:
             ]
         )
 
-    def test_xdist_times(
-        self, many_tests_files, pytester: Pytester, monkeypatch
-    ) -> None:
-        pytest.importorskip("xdist")
-        monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", raising=False)
-        pytester.makeini(
-            """
-            [pytest]
-            console_output_style = times
-        """
-        )
-        output = pytester.runpytest("-n2", "-v")
-        output.stdout.re_match_lines_random(
-            [
-                r"\[gw\d\] \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2} PASSED test_bar.py::test_bar\[1\]",
-                r"\[gw\d\] \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2} PASSED test_foo.py::test_foo\[1\]",
-                r"\[gw\d\] \d{1,3}[\.[a-z\ ]{1,2}\d{0,3}\w{1,2} PASSED test_foobar.py::test_foobar\[1\]",
-            ]
-        )
-
     def test_capture_no(self, many_tests_files, pytester: Pytester) -> None:
         output = pytester.runpytest("-s")
         output.stdout.re_match_lines(
@@ -2610,24 +2196,6 @@ class TestProgressOutputStyle:
 
         output = pytester.runpytest("--capture=no")
         output.stdout.no_fnmatch_line("*%]*")
-
-    def test_capture_no_progress_enabled(
-        self, many_tests_files, pytester: Pytester
-    ) -> None:
-        pytester.makeini(
-            """
-            [pytest]
-            console_output_style = progress-even-when-capture-no
-        """
-        )
-        output = pytester.runpytest("-s")
-        output.stdout.re_match_lines(
-            [
-                r"test_bar.py \.{10} \s+ \[ 50%\]",
-                r"test_foo.py \.{5} \s+ \[ 75%\]",
-                r"test_foobar.py \.{5} \s+ \[100%\]",
-            ]
-        )
 
 
 class TestProgressWithTeardown:
@@ -2767,17 +2335,12 @@ def test_line_with_reprcrash(monkeypatch: MonkeyPatch) -> None:
 
     monkeypatch.setattr(_pytest.terminal, "_get_node_id_with_markup", mock_get_pos)
 
-    class Namespace:
-        def __init__(self, **kwargs):
-            self.__dict__.update(kwargs)
-
     class config:
-        def __init__(self):
-            self.option = Namespace(verbose=0)
+        pass
 
     class rep:
-        def _get_verbose_word_with_markup(self, *args):
-            return mocked_verbose_word, {}
+        def _get_verbose_word(self, *args):
+            return mocked_verbose_word
 
         class longrepr:
             class reprcrash:
@@ -2793,12 +2356,7 @@ def test_line_with_reprcrash(monkeypatch: MonkeyPatch) -> None:
         __tracebackhide__ = True
         if msg:
             rep.longrepr.reprcrash.message = msg  # type: ignore
-        actual = _get_line_with_reprcrash_message(
-            config(),  # type: ignore[arg-type]
-            rep(),  # type: ignore[arg-type]
-            DummyTerminalWriter(),  # type: ignore[arg-type]
-            {},
-        )
+        actual = _get_line_with_reprcrash_message(config, rep(), DummyTerminalWriter(), {})  # type: ignore
 
         assert actual == expected
         if actual != f"{mocked_verbose_word} {mocked_pos}":
@@ -2838,89 +2396,6 @@ def test_line_with_reprcrash(monkeypatch: MonkeyPatch) -> None:
     check("🉐🉐🉐🉐🉐\n2nd line", 80, "FAILED nodeid::🉐::withunicode - 🉐🉐🉐🉐🉐")
 
 
-def test_short_summary_with_verbose(
-    monkeypatch: MonkeyPatch, pytester: Pytester
-) -> None:
-    """With -vv do not truncate the summary info (#11777)."""
-    # On CI we also do not truncate the summary info, monkeypatch it to ensure we
-    # are testing against the -vv flag on CI.
-    monkeypatch.setattr(_pytest.terminal, "running_on_ci", lambda: False)
-
-    string_length = 200
-    pytester.makepyfile(
-        f"""
-        def test():
-            s1 = "A" * {string_length}
-            s2 = "B" * {string_length}
-            assert s1 == s2
-        """
-    )
-
-    # No -vv, summary info should be truncated.
-    result = pytester.runpytest()
-    result.stdout.fnmatch_lines(
-        [
-            "*short test summary info*",
-            "* assert 'AAA...",
-        ],
-    )
-
-    # No truncation with -vv.
-    result = pytester.runpytest("-vv")
-    result.stdout.fnmatch_lines(
-        [
-            "*short test summary info*",
-            f"*{'A' * string_length}*{'B' * string_length}'",
-        ]
-    )
-
-
-def test_full_sequence_print_with_vv(
-    monkeypatch: MonkeyPatch, pytester: Pytester
-) -> None:
-    """Do not truncate sequences in summaries with -vv (#11777)."""
-    monkeypatch.setattr(_pytest.terminal, "running_on_ci", lambda: False)
-
-    pytester.makepyfile(
-        """
-        def test_len_list():
-            l = list(range(10))
-            assert len(l) == 9
-
-        def test_len_dict():
-            d = dict(zip(range(10), range(10)))
-            assert len(d) == 9
-        """
-    )
-
-    result = pytester.runpytest("-vv")
-    assert result.ret == 1
-    result.stdout.fnmatch_lines(
-        [
-            "*short test summary info*",
-            f"*{list(range(10))}*",
-            f"*{dict(zip(range(10), range(10), strict=True))}*",
-        ]
-    )
-
-
-def test_force_short_summary(monkeypatch: MonkeyPatch, pytester: Pytester) -> None:
-    monkeypatch.setattr(_pytest.terminal, "running_on_ci", lambda: False)
-
-    pytester.makepyfile(
-        """
-        def test():
-            assert "a\\n" * 10 == ""
-        """
-    )
-
-    result = pytester.runpytest("-vv", "--force-short-summary")
-    assert result.ret == 1
-    result.stdout.fnmatch_lines(
-        ["*short test summary info*", "*AssertionError: assert 'a\\na\\na\\na..."]
-    )
-
-
 @pytest.mark.parametrize(
     "seconds, expected",
     [
@@ -2936,37 +2411,6 @@ def test_format_session_duration(seconds, expected):
     from _pytest.terminal import format_session_duration
 
     assert format_session_duration(seconds) == expected
-
-
-@pytest.mark.parametrize(
-    "seconds, expected",
-    [
-        (3600 * 100 - 60, " 99h 59m"),
-        (31 * 60 - 1, " 30m 59s"),
-        (10.1236, " 10.124s"),
-        (9.1236, " 9.124s"),
-        (0.1236, " 123.6ms"),
-        (0.01236, " 12.36ms"),
-        (0.001236, " 1.236ms"),
-        (0.0001236, " 123.6us"),
-        (0.00001236, " 12.36us"),
-        (0.000001236, " 1.236us"),
-        # Values that round up to the next unit.
-        (0.0000099996, " 10.00us"),
-        (0.000099996, " 100.0us"),
-        (0.00099996, " 1.000ms"),
-        (0.0099996, " 10.00ms"),
-        (0.099996, " 100.0ms"),
-        (0.99996, " 1.000s"),
-        (59.9996, " 1m 0s"),
-        (119.6, " 2m 0s"),
-        (3599.6, " 1h 0m"),
-    ],
-)
-def test_format_node_duration(seconds: float, expected: str) -> None:
-    from _pytest.terminal import format_node_duration
-
-    assert format_node_duration(seconds) == expected
 
 
 def test_collecterror(pytester: Pytester) -> None:
@@ -3012,8 +2456,8 @@ class TestCodeHighlight:
         result.stdout.fnmatch_lines(
             color_mapping.format_for_fnmatch(
                 [
-                    "    {reset}{kw}def{hl-reset}{kwspace}{function}test_foo{hl-reset}():{endline}",
-                    ">       {kw}assert{hl-reset} {number}1{hl-reset} == {number}10{hl-reset}{endline}",
+                    "    {kw}def{hl-reset} {function}test_foo{hl-reset}():",
+                    ">       {kw}assert{hl-reset} {number}1{hl-reset} == {number}10{hl-reset}",
                     "{bold}{red}E       assert 1 == 10{reset}",
                 ]
             )
@@ -3034,9 +2478,9 @@ class TestCodeHighlight:
         result.stdout.fnmatch_lines(
             color_mapping.format_for_fnmatch(
                 [
-                    "    {reset}{kw}def{hl-reset}{kwspace}{function}test_foo{hl-reset}():{endline}",
+                    "    {kw}def{hl-reset} {function}test_foo{hl-reset}():",
                     "        {print}print{hl-reset}({str}'''{hl-reset}{str}{hl-reset}",
-                    ">   {str}    {hl-reset}{str}'''{hl-reset}); {kw}assert{hl-reset} {number}0{hl-reset}{endline}",
+                    ">   {str}    {hl-reset}{str}'''{hl-reset}); {kw}assert{hl-reset} {number}0{hl-reset}",
                     "{bold}{red}E       assert 0{reset}",
                 ]
             )
@@ -3045,44 +2489,22 @@ class TestCodeHighlight:
     def test_code_highlight_custom_theme(
         self, pytester: Pytester, color_mapping, monkeypatch: MonkeyPatch
     ) -> None:
-        """PYTEST_THEME is rendered with the 256-color formatter (#15410)."""
         pytester.makepyfile(
             """
             def test_foo():
                 assert 1 == 10
         """
         )
-        monkeypatch.delenv("COLORTERM", raising=False)
-        # The "bw" style only uses bold/italic, no colors.
-        monkeypatch.setenv("PYTEST_THEME", "bw")
+        monkeypatch.setenv("PYTEST_THEME", "solarized-dark")
+        monkeypatch.setenv("PYTEST_THEME_MODE", "dark")
         result = pytester.runpytest("--color=yes")
         result.stdout.fnmatch_lines(
             color_mapping.format_for_fnmatch(
                 [
-                    "    {reset}\x1b[01mdef\x1b[00m test_foo():",
-                    ">       \x1b[01massert\x1b[00m 1 == 10",
+                    "    {kw}def{hl-reset} {function}test_foo{hl-reset}():",
+                    ">       {kw}assert{hl-reset} {number}1{hl-reset} == {number}10{hl-reset}",
                     "{bold}{red}E       assert 1 == 10{reset}",
                 ]
-            )
-        )
-
-    def test_code_highlight_custom_theme_truecolor(
-        self, pytester: Pytester, color_mapping, monkeypatch: MonkeyPatch
-    ) -> None:
-        """PYTEST_THEME uses true colors when the terminal advertises them (#15410)."""
-        pytester.makepyfile(
-            """
-            def test_foo():
-                assert 1 == 10
-        """
-        )
-        monkeypatch.setenv("COLORTERM", "truecolor")
-        monkeypatch.setenv("PYTEST_THEME", "solarized-dark")
-        result = pytester.runpytest("--color=yes")
-        # solarized-dark renders keywords as #859900.
-        result.stdout.fnmatch_lines(
-            color_mapping.format_for_fnmatch(
-                ["    {reset}\x1b[38;2;133;153;0mdef\x1b[39m*test_foo*"]
             )
         )
 
@@ -3098,8 +2520,8 @@ class TestCodeHighlight:
         monkeypatch.setenv("PYTEST_THEME", "invalid")
         result = pytester.runpytest_subprocess("--color=yes")
         result.stderr.fnmatch_lines(
-            "ERROR: PYTEST_THEME environment variable has an invalid value: 'invalid'. "
-            "Hint: See available pygments styles with `pygmentize -L styles`."
+            "ERROR: PYTEST_THEME environment variable had an invalid value: 'invalid'. "
+            "Only valid pygment styles are allowed."
         )
 
     def test_code_highlight_invalid_theme_mode(
@@ -3114,8 +2536,8 @@ class TestCodeHighlight:
         monkeypatch.setenv("PYTEST_THEME_MODE", "invalid")
         result = pytester.runpytest_subprocess("--color=yes")
         result.stderr.fnmatch_lines(
-            "ERROR: PYTEST_THEME_MODE environment variable has an invalid value: 'invalid'. "
-            "The allowed values are 'dark' (default) and 'light'."
+            "ERROR: PYTEST_THEME_MODE environment variable had an invalid value: 'invalid'. "
+            "The only allowed values are 'dark' and 'light'."
         )
 
 
@@ -3141,648 +2563,3 @@ def test_format_trimmed() -> None:
 
     assert _format_trimmed(" ({}) ", msg, len(msg) + 4) == " (unconditional skip) "
     assert _format_trimmed(" ({}) ", msg, len(msg) + 3) == " (unconditional ...) "
-
-
-def test_warning_when_init_trumps_pyproject_toml(
-    pytester: Pytester, monkeypatch: MonkeyPatch
-) -> None:
-    """Regression test for #7814."""
-    tests = pytester.path.joinpath("tests")
-    tests.mkdir()
-    pytester.makepyprojecttoml(
-        f"""
-        [tool.pytest.ini_options]
-        testpaths = ['{tests}']
-    """
-    )
-    pytester.makefile(".ini", pytest="")
-    result = pytester.runpytest()
-    result.stdout.fnmatch_lines(
-        [
-            "configfile: pytest.ini (WARNING: ignoring pytest config in pyproject.toml!)",
-        ]
-    )
-
-
-def test_warning_when_init_trumps_multiple_files(
-    pytester: Pytester, monkeypatch: MonkeyPatch
-) -> None:
-    """Regression test for #7814."""
-    tests = pytester.path.joinpath("tests")
-    tests.mkdir()
-    pytester.makepyprojecttoml(
-        f"""
-        [tool.pytest.ini_options]
-        testpaths = ['{tests}']
-    """
-    )
-    pytester.makefile(".ini", pytest="")
-    pytester.makeini(
-        """
-        # tox.ini
-        [pytest]
-        minversion = 6.0
-        addopts = -ra -q
-        testpaths =
-            tests
-            integration
-    """
-    )
-    result = pytester.runpytest()
-    result.stdout.fnmatch_lines(
-        [
-            "configfile: pytest.ini (WARNING: ignoring pytest config in pyproject.toml, tox.ini!)",
-        ]
-    )
-
-
-def test_no_warning_when_init_but_pyproject_toml_has_no_entry(
-    pytester: Pytester, monkeypatch: MonkeyPatch
-) -> None:
-    """Regression test for #7814."""
-    tests = pytester.path.joinpath("tests")
-    tests.mkdir()
-    pytester.makepyprojecttoml(
-        f"""
-        [tool]
-        testpaths = ['{tests}']
-    """
-    )
-    pytester.makefile(".ini", pytest="")
-    result = pytester.runpytest()
-    result.stdout.fnmatch_lines(
-        [
-            "configfile: pytest.ini",
-        ]
-    )
-
-
-def test_no_warning_on_terminal_with_a_single_config_file(
-    pytester: Pytester, monkeypatch: MonkeyPatch
-) -> None:
-    """Regression test for #7814."""
-    tests = pytester.path.joinpath("tests")
-    tests.mkdir()
-    pytester.makepyprojecttoml(
-        f"""
-        [tool.pytest.ini_options]
-        testpaths = ['{tests}']
-    """
-    )
-    result = pytester.runpytest()
-    result.stdout.fnmatch_lines(
-        [
-            "configfile: pyproject.toml",
-        ]
-    )
-
-
-class TestFineGrainedTestCase:
-    DEFAULT_FILE_CONTENTS = """
-            import pytest
-
-            @pytest.mark.parametrize("i", range(4))
-            def test_ok(i):
-                '''
-                some docstring
-                '''
-                pass
-
-            def test_fail():
-                assert False
-            """
-    LONG_SKIP_FILE_CONTENTS = """
-            import pytest
-
-            @pytest.mark.skip(
-              "some long skip reason that will not fit on a single line with other content that goes"
-              " on and on and on and on and on"
-            )
-            def test_skip():
-                pass
-            """
-
-    @pytest.mark.parametrize("verbosity", [1, 2])
-    def test_execute_positive(self, verbosity, pytester: Pytester) -> None:
-        # expected: one test case per line (with file name), word describing result
-        p = TestFineGrainedTestCase._initialize_files(pytester, verbosity=verbosity)
-        result = pytester.runpytest(p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collected 5 items",
-                "",
-                f"{p.name}::test_ok[0] PASSED                              [ 20%]",
-                f"{p.name}::test_ok[1] PASSED                              [ 40%]",
-                f"{p.name}::test_ok[2] PASSED                              [ 60%]",
-                f"{p.name}::test_ok[3] PASSED                              [ 80%]",
-                f"{p.name}::test_fail FAILED                               [100%]",
-            ],
-            consecutive=True,
-        )
-
-    def test_execute_0_global_1(self, pytester: Pytester) -> None:
-        # expected: one file name per line, single character describing result
-        p = TestFineGrainedTestCase._initialize_files(pytester, verbosity=0)
-        result = pytester.runpytest("-v", p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collecting ... collected 5 items",
-                "",
-                f"{p.name} ....F                                         [100%]",
-            ],
-            consecutive=True,
-        )
-
-    @pytest.mark.parametrize("verbosity", [-1, -2])
-    def test_execute_negative(self, verbosity, pytester: Pytester) -> None:
-        # expected: single character describing result
-        p = TestFineGrainedTestCase._initialize_files(pytester, verbosity=verbosity)
-        result = pytester.runpytest(p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collected 5 items",
-                "....F                                                                    [100%]",
-            ],
-            consecutive=True,
-        )
-
-    def test_execute_skipped_positive_2(self, pytester: Pytester) -> None:
-        # expected: one test case per line (with file name), word describing result, full reason
-        p = TestFineGrainedTestCase._initialize_files(
-            pytester,
-            verbosity=2,
-            file_contents=TestFineGrainedTestCase.LONG_SKIP_FILE_CONTENTS,
-        )
-        result = pytester.runpytest(p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collected 1 item",
-                "",
-                f"{p.name}::test_skip SKIPPED (some long skip",
-                "reason that will not fit on a single line with other content that goes",
-                "on and on and on and on and on)                                          [100%]",
-            ],
-            consecutive=True,
-        )
-
-    def test_execute_skipped_positive_1(self, pytester: Pytester) -> None:
-        # expected: one test case per line (with file name), word describing result, reason truncated
-        p = TestFineGrainedTestCase._initialize_files(
-            pytester,
-            verbosity=1,
-            file_contents=TestFineGrainedTestCase.LONG_SKIP_FILE_CONTENTS,
-        )
-        result = pytester.runpytest(p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collected 1 item",
-                "",
-                f"{p.name}::test_skip SKIPPED (some long ski...) [100%]",
-            ],
-            consecutive=True,
-        )
-
-    def test_execute_skipped__0_global_1(self, pytester: Pytester) -> None:
-        # expected: one file name per line, single character describing result (no reason)
-        p = TestFineGrainedTestCase._initialize_files(
-            pytester,
-            verbosity=0,
-            file_contents=TestFineGrainedTestCase.LONG_SKIP_FILE_CONTENTS,
-        )
-        result = pytester.runpytest("-v", p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collecting ... collected 1 item",
-                "",
-                f"{p.name} s                                    [100%]",
-            ],
-            consecutive=True,
-        )
-
-    @pytest.mark.parametrize("verbosity", [-1, -2])
-    def test_execute_skipped_negative(self, verbosity, pytester: Pytester) -> None:
-        # expected: single character describing result (no reason)
-        p = TestFineGrainedTestCase._initialize_files(
-            pytester,
-            verbosity=verbosity,
-            file_contents=TestFineGrainedTestCase.LONG_SKIP_FILE_CONTENTS,
-        )
-        result = pytester.runpytest(p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collected 1 item",
-                "s                                                                        [100%]",
-            ],
-            consecutive=True,
-        )
-
-    @pytest.mark.parametrize("verbosity", [1, 2])
-    def test__collect_only_positive(self, verbosity, pytester: Pytester) -> None:
-        p = TestFineGrainedTestCase._initialize_files(pytester, verbosity=verbosity)
-        result = pytester.runpytest("--collect-only", p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collected 5 items",
-                "",
-                f"<Dir {p.parent.name}>",
-                f"  <Module {p.name}>",
-                "    <Function test_ok[0]>",
-                "      some docstring",
-                "    <Function test_ok[1]>",
-                "      some docstring",
-                "    <Function test_ok[2]>",
-                "      some docstring",
-                "    <Function test_ok[3]>",
-                "      some docstring",
-                "    <Function test_fail>",
-            ],
-            consecutive=True,
-        )
-
-    def test_collect_only_0_global_1(self, pytester: Pytester) -> None:
-        p = TestFineGrainedTestCase._initialize_files(pytester, verbosity=0)
-        result = pytester.runpytest("-v", "--collect-only", p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collecting ... collected 5 items",
-                "",
-                f"<Dir {p.parent.name}>",
-                f"  <Module {p.name}>",
-                "    <Function test_ok[0]>",
-                "    <Function test_ok[1]>",
-                "    <Function test_ok[2]>",
-                "    <Function test_ok[3]>",
-                "    <Function test_fail>",
-            ],
-            consecutive=True,
-        )
-
-    def test_collect_only_negative_1(self, pytester: Pytester) -> None:
-        p = TestFineGrainedTestCase._initialize_files(pytester, verbosity=-1)
-        result = pytester.runpytest("--collect-only", p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collected 5 items",
-                "",
-                f"{p.name}::test_ok[0]",
-                f"{p.name}::test_ok[1]",
-                f"{p.name}::test_ok[2]",
-                f"{p.name}::test_ok[3]",
-                f"{p.name}::test_fail",
-            ],
-            consecutive=True,
-        )
-
-    def test_collect_only_negative_2(self, pytester: Pytester) -> None:
-        p = TestFineGrainedTestCase._initialize_files(pytester, verbosity=-2)
-        result = pytester.runpytest("--collect-only", p)
-
-        result.stdout.fnmatch_lines(
-            [
-                "collected 5 items",
-                "",
-                f"{p.name}: 5",
-            ],
-            consecutive=True,
-        )
-
-    @staticmethod
-    def _initialize_files(
-        pytester: Pytester, verbosity: int, file_contents: str = DEFAULT_FILE_CONTENTS
-    ) -> Path:
-        p = pytester.makepyfile(file_contents)
-        pytester.makeini(
-            f"""
-            [pytest]
-            verbosity_test_cases = {verbosity}
-            """
-        )
-        return p
-
-
-def test_summary_xfail_reason(pytester: Pytester) -> None:
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.mark.xfail
-        def test_xfail():
-            assert False
-
-        @pytest.mark.xfail(reason="foo")
-        def test_xfail_reason():
-            assert False
-        """
-    )
-    result = pytester.runpytest("-rx")
-    expect1 = "XFAIL test_summary_xfail_reason.py::test_xfail"
-    expect2 = "XFAIL test_summary_xfail_reason.py::test_xfail_reason - foo"
-    result.stdout.fnmatch_lines([expect1, expect2])
-    assert result.stdout.lines.count(expect1) == 1
-    assert result.stdout.lines.count(expect2) == 1
-
-
-@pytest.fixture()
-def xfail_testfile(pytester: Pytester) -> Path:
-    return pytester.makepyfile(
-        """
-        import pytest
-
-        def test_fail():
-            a, b = 1, 2
-            assert a == b
-
-        @pytest.mark.xfail
-        def test_xfail():
-            c, d = 3, 4
-            assert c == d
-        """
-    )
-
-
-def test_xfail_tb_default(xfail_testfile, pytester: Pytester) -> None:
-    result = pytester.runpytest(xfail_testfile)
-
-    # test_fail, show traceback
-    result.stdout.fnmatch_lines(
-        [
-            "*= FAILURES =*",
-            "*_ test_fail _*",
-            "*def test_fail():*",
-            "*        a, b = 1, 2*",
-            "*>       assert a == b*",
-            "*E       assert 1 == 2*",
-        ]
-    )
-
-    # test_xfail, don't show traceback
-    result.stdout.no_fnmatch_line("*= XFAILURES =*")
-
-
-def test_xfail_tb_true(xfail_testfile, pytester: Pytester) -> None:
-    result = pytester.runpytest(xfail_testfile, "--xfail-tb")
-
-    # both test_fail and test_xfail, show traceback
-    result.stdout.fnmatch_lines(
-        [
-            "*= FAILURES =*",
-            "*_ test_fail _*",
-            "*def test_fail():*",
-            "*        a, b = 1, 2*",
-            "*>       assert a == b*",
-            "*E       assert 1 == 2*",
-            "*= XFAILURES =*",
-            "*_ test_xfail _*",
-            "*def test_xfail():*",
-            "*        c, d = 3, 4*",
-            "*>       assert c == d*",
-            "*E       assert 3 == 4*",
-            "*short test summary info*",
-        ]
-    )
-
-
-def test_xfail_tb_line(xfail_testfile, pytester: Pytester) -> None:
-    result = pytester.runpytest(xfail_testfile, "--xfail-tb", "--tb=line")
-
-    # both test_fail and test_xfail, show line
-    result.stdout.fnmatch_lines(
-        [
-            "*= FAILURES =*",
-            "*test_xfail_tb_line.py:5: assert 1 == 2",
-            "*= XFAILURES =*",
-            "*test_xfail_tb_line.py:10: assert 3 == 4",
-            "*short test summary info*",
-        ]
-    )
-
-
-def test_summary_xpass_reason(pytester: Pytester) -> None:
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.mark.xfail
-        def test_pass():
-            ...
-
-        @pytest.mark.xfail(reason="foo")
-        def test_reason():
-            ...
-        """
-    )
-    result = pytester.runpytest("-rX")
-    expect1 = "XPASS test_summary_xpass_reason.py::test_pass"
-    expect2 = "XPASS test_summary_xpass_reason.py::test_reason - foo"
-    result.stdout.fnmatch_lines([expect1, expect2])
-    assert result.stdout.lines.count(expect1) == 1
-    assert result.stdout.lines.count(expect2) == 1
-
-
-def test_xpass_output(pytester: Pytester) -> None:
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.mark.xfail
-        def test_pass():
-            print('hi there')
-        """
-    )
-    result = pytester.runpytest("-rX")
-    result.stdout.fnmatch_lines(
-        [
-            "*= XPASSES =*",
-            "*_ test_pass _*",
-            "*- Captured stdout call -*",
-            "*= short test summary info =*",
-            "XPASS test_xpass_output.py::test_pass*",
-            "*= 1 xpassed in * =*",
-        ]
-    )
-
-
-class TestNodeIDHandling:
-    def test_nodeid_handling_windows_paths(self, pytester: Pytester, tmp_path) -> None:
-        """Test the correct handling of Windows-style paths with backslashes."""
-        pytester.makeini("[pytest]")  # Change `config.rootpath`
-
-        test_path = pytester.path / "tests" / "test_foo.py"
-        test_path.parent.mkdir()
-        os.chdir(test_path.parent)  # Change `config.invocation_params.dir`
-
-        test_path.write_text(
-            textwrap.dedent(
-                """
-                import pytest
-
-                @pytest.mark.parametrize("a", ["x/y", "C:/path", "\\\\", "C:\\\\path", "a::b/"])
-                def test_x(a):
-                    assert False
-                """
-            ),
-            encoding="utf-8",
-        )
-
-        result = pytester.runpytest("-v")
-
-        result.stdout.re_match_lines(
-            [
-                r".*test_foo.py::test_x\[x/y\] .*FAILED.*",
-                r".*test_foo.py::test_x\[C:/path\] .*FAILED.*",
-                r".*test_foo.py::test_x\[\\\\\] .*FAILED.*",
-                r".*test_foo.py::test_x\[C:\\\\path\] .*FAILED.*",
-                r".*test_foo.py::test_x\[a::b/\] .*FAILED.*",
-            ]
-        )
-
-
-class TestTerminalProgressPlugin:
-    """Tests for the TerminalProgressPlugin."""
-
-    @pytest.fixture
-    def mock_file(self) -> StringIO:
-        return StringIO()
-
-    @pytest.fixture
-    def mock_tr(self, mock_file: StringIO) -> pytest.TerminalReporter:
-        tr: pytest.TerminalReporter = mock.create_autospec(pytest.TerminalReporter)
-
-        def write_raw(content: str, *, flush: bool = False) -> None:
-            mock_file.write(content)
-
-        tr.write_raw = write_raw  # type: ignore[method-assign]
-        tr._progress_nodeids_reported = set()
-        return tr
-
-    @pytest.mark.skipif(sys.platform != "win32", reason="#13896")
-    def test_plugin_registration_enabled_by_default(
-        self, pytester: pytest.Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Test that the plugin registration is enabled by default.
-
-        Currently only on Windows (#13896).
-        """
-        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-        # The plugin module should be registered as a default plugin.
-        config = pytester.parseconfigure()
-        plugin = config.pluginmanager.get_plugin("terminalprogress")
-        assert plugin is not None
-
-    def test_plugin_registred_on_all_platforms_when_explicitly_requested(
-        self, pytester: pytest.Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Test that the plugin is registered on any platform if explicitly requested."""
-        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-        # The plugin module should be registered as a default plugin.
-        config = pytester.parseconfigure("-p", "terminalprogress")
-        plugin = config.pluginmanager.get_plugin("terminalprogress")
-        assert plugin is not None
-
-    def test_disabled_for_non_tty(
-        self, pytester: pytest.Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Test that plugin is disabled for non-TTY output."""
-        monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
-        config = pytester.parseconfigure("-p", "terminalprogress")
-        plugin = config.pluginmanager.get_plugin("terminalprogress-plugin")
-        assert plugin is None
-
-    def test_disabled_for_dumb_terminal(
-        self, pytester: pytest.Pytester, monkeypatch: MonkeyPatch
-    ) -> None:
-        """Test that plugin is disabled when TERM=dumb."""
-        monkeypatch.setenv("TERM", "dumb")
-        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-        config = pytester.parseconfigure("-p", "terminalprogress")
-        plugin = config.pluginmanager.get_plugin("terminalprogress-plugin")
-        assert plugin is None
-
-    @pytest.mark.parametrize(
-        ["state", "progress", "expected"],
-        [
-            ("indeterminate", None, "\x1b]9;4;3;\x1b\\"),
-            ("normal", 50, "\x1b]9;4;1;50\x1b\\"),
-            ("error", 75, "\x1b]9;4;2;75\x1b\\"),
-            ("paused", None, "\x1b]9;4;4;\x1b\\"),
-            ("paused", 80, "\x1b]9;4;4;80\x1b\\"),
-            ("remove", None, "\x1b]9;4;0;\x1b\\"),
-        ],
-    )
-    def test_emit_progress_sequences(
-        self,
-        mock_file: StringIO,
-        mock_tr: pytest.TerminalReporter,
-        state: Literal["remove", "normal", "error", "indeterminate", "paused"],
-        progress: int | None,
-        expected: str,
-    ) -> None:
-        """Test that progress sequences are emitted correctly."""
-        plugin = TerminalProgressPlugin(mock_tr)
-        plugin._emit_progress(state, progress)
-        assert expected in mock_file.getvalue()
-
-    def test_session_lifecycle(
-        self, mock_file: StringIO, mock_tr: pytest.TerminalReporter
-    ) -> None:
-        """Test progress updates during session lifecycle."""
-        plugin = TerminalProgressPlugin(mock_tr)
-
-        session = mock.create_autospec(pytest.Session)
-        session.testscollected = 3
-
-        # Session start - should emit indeterminate progress.
-        plugin.pytest_sessionstart(session)
-        assert "\x1b]9;4;3;\x1b\\" in mock_file.getvalue()
-        mock_file.truncate(0)
-        mock_file.seek(0)
-
-        # Collection finish - should emit 0% progress.
-        plugin.pytest_collection_finish()
-        assert "\x1b]9;4;1;0\x1b\\" in mock_file.getvalue()
-        mock_file.truncate(0)
-        mock_file.seek(0)
-
-        # First test - 33% progress.
-        report1 = pytest.TestReport(
-            nodeid="test_1",
-            location=("test.py", 0, "test_1"),
-            when="call",
-            outcome="passed",
-            keywords={},
-            longrepr=None,
-        )
-        mock_tr.reported_progress = 1  # type: ignore[misc]
-        plugin.pytest_runtest_logreport(report1)
-        assert "\x1b]9;4;1;33\x1b\\" in mock_file.getvalue()
-        mock_file.truncate(0)
-        mock_file.seek(0)
-
-        # Second test with failure - 66% in error state.
-        report2 = pytest.TestReport(
-            nodeid="test_2",
-            location=("test.py", 1, "test_2"),
-            when="call",
-            outcome="failed",
-            keywords={},
-            longrepr=None,
-        )
-        mock_tr.reported_progress = 2  # type: ignore[misc]
-        plugin.pytest_runtest_logreport(report2)
-        assert "\x1b]9;4;2;66\x1b\\" in mock_file.getvalue()
-        mock_file.truncate(0)
-        mock_file.seek(0)
-
-        # Session finish - should remove progress.
-        plugin.pytest_sessionfinish()
-        assert "\x1b]9;4;0;\x1b\\" in mock_file.getvalue()

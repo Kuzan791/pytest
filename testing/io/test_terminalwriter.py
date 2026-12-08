@@ -1,19 +1,15 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-from collections.abc import Generator
 import io
-from io import StringIO
 import os
-from pathlib import Path
 import re
 import shutil
 import sys
+from pathlib import Path
+from typing import Generator
 from unittest import mock
 
+import pytest
 from _pytest._io import terminalwriter
 from _pytest.monkeypatch import MonkeyPatch
-import pytest
 
 
 # These tests were initially copied from py 1.8.1.
@@ -68,8 +64,9 @@ win32 = int(sys.platform == "win32")
 
 class TestTerminalWriter:
     @pytest.fixture(params=["path", "stringio"])
-    def tw(self, request, tmp_path: Path) -> Generator[terminalwriter.TerminalWriter]:
-        f: io.TextIOWrapper | StringIO
+    def tw(
+        self, request, tmp_path: Path
+    ) -> Generator[terminalwriter.TerminalWriter, None, None]:
         if request.param == "path":
             p = tmp_path.joinpath("tmpfile")
             f = open(str(p), "w+", encoding="utf8")
@@ -167,68 +164,53 @@ def test_attr_hasmarkup() -> None:
     assert "\x1b[0m" in s
 
 
-def assert_color(expected: bool, default: bool | None = None) -> None:
+def assert_color_set():
     file = io.StringIO()
-    if default is None:
-        default = not expected
-    file.isatty = lambda: default  # type: ignore
-    tw = terminalwriter.TerminalWriter(file=file)
-    assert tw.hasmarkup is expected
+    tw = terminalwriter.TerminalWriter(file)
+    assert tw.hasmarkup
     tw.line("hello", bold=True)
     s = file.getvalue()
-    if expected:
-        assert len(s) > len("hello\n")
-        assert "\x1b[1m" in s
-        assert "\x1b[0m" in s
-    else:
-        assert s == "hello\n"
+    assert len(s) > len("hello\n")
+    assert "\x1b[1m" in s
+    assert "\x1b[0m" in s
+
+
+def assert_color_not_set():
+    f = io.StringIO()
+    f.isatty = lambda: True  # type: ignore
+    tw = terminalwriter.TerminalWriter(file=f)
+    assert not tw.hasmarkup
+    tw.line("hello", bold=True)
+    s = f.getvalue()
+    assert s == "hello\n"
 
 
 def test_should_do_markup_PY_COLORS_eq_1(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setitem(os.environ, "PY_COLORS", "1")
-    assert_color(True)
+    assert_color_set()
 
 
 def test_should_not_do_markup_PY_COLORS_eq_0(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setitem(os.environ, "PY_COLORS", "0")
-    assert_color(False)
+    assert_color_not_set()
 
 
 def test_should_not_do_markup_NO_COLOR(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setitem(os.environ, "NO_COLOR", "1")
-    assert_color(False)
+    assert_color_not_set()
 
 
 def test_should_do_markup_FORCE_COLOR(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setitem(os.environ, "FORCE_COLOR", "1")
-    assert_color(True)
+    assert_color_set()
 
 
-@pytest.mark.parametrize(
-    ["NO_COLOR", "FORCE_COLOR", "expected"],
-    [
-        ("1", "1", False),
-        ("", "1", True),
-        ("1", "", False),
-    ],
-)
-def test_NO_COLOR_and_FORCE_COLOR(
+def test_should_not_do_markup_NO_COLOR_and_FORCE_COLOR(
     monkeypatch: MonkeyPatch,
-    NO_COLOR: str,
-    FORCE_COLOR: str,
-    expected: bool,
 ) -> None:
-    monkeypatch.setitem(os.environ, "NO_COLOR", NO_COLOR)
-    monkeypatch.setitem(os.environ, "FORCE_COLOR", FORCE_COLOR)
-    assert_color(expected)
-
-
-def test_empty_NO_COLOR_and_FORCE_COLOR_ignored(monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setenv("TERM", "xterm-256color")
-    monkeypatch.setitem(os.environ, "NO_COLOR", "")
-    monkeypatch.setitem(os.environ, "FORCE_COLOR", "")
-    assert_color(True, True)
-    assert_color(False, False)
+    monkeypatch.setitem(os.environ, "NO_COLOR", "1")
+    monkeypatch.setitem(os.environ, "FORCE_COLOR", "1")
+    assert_color_not_set()
 
 
 class TestTerminalWriterLineWidth:
@@ -272,7 +254,7 @@ class TestTerminalWriterLineWidth:
         pytest.param(
             True,
             True,
-            "{reset}{kw}assert{hl-reset} {number}0{hl-reset}{endline}\n",
+            "{kw}assert{hl-reset} {number}0{hl-reset}\n",
             id="with markup and code_highlight",
         ),
         pytest.param(
@@ -309,17 +291,3 @@ def test_code_highlight(has_markup, code_highlight, expected, color_mapping):
         match=re.escape("indents size (2) should have same size as lines (1)"),
     ):
         tw._write_source(["assert 0"], [" ", " "])
-
-
-def test_highlight_empty_source() -> None:
-    """Don't crash trying to highlight empty source code.
-
-    Issue #11758.
-    """
-    f = io.StringIO()
-    tw = terminalwriter.TerminalWriter(f)
-    tw.hasmarkup = True
-    tw.code_highlight = True
-    tw._write_source([])
-
-    assert f.getvalue() == ""

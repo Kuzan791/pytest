@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import pytest
 
 
@@ -19,7 +17,7 @@ def b(a, order):
 
 
 @pytest.fixture
-def c(b, order):
+def c(a, b, order):
     order.append("c")
 
 

@@ -1,18 +1,16 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import argparse
 import os
-from pathlib import Path
 import re
+import sys
+from pathlib import Path
+from typing import Optional
 
+import pytest
 from _pytest.config import ExitCode
 from _pytest.config import UsageError
-from _pytest.main import CollectionArgument
 from _pytest.main import resolve_collection_argument
 from _pytest.main import validate_basetemp
 from _pytest.pytester import Pytester
-import pytest
 
 
 @pytest.mark.parametrize(
@@ -26,17 +24,19 @@ import pytest
 def test_wrap_session_notify_exception(ret_exc, pytester: Pytester) -> None:
     returncode, exc = ret_exc
     c1 = pytester.makeconftest(
-        f"""
+        """
         import pytest
 
         def pytest_sessionstart():
-            raise {exc.__name__}("boom")
+            raise {exc}("boom")
 
         def pytest_internalerror(excrepr, excinfo):
             returncode = {returncode!r}
             if returncode is not False:
                 pytest.exit("exiting after %s..." % excinfo.typename, returncode={returncode!r})
-    """
+    """.format(
+            returncode=returncode, exc=exc.__name__
+        )
     )
     result = pytester.runpytest()
     if returncode:
@@ -45,18 +45,32 @@ def test_wrap_session_notify_exception(ret_exc, pytester: Pytester) -> None:
         assert result.ret == ExitCode.INTERNAL_ERROR
     assert result.stdout.lines[0] == "INTERNALERROR> Traceback (most recent call last):"
 
-    end_lines = result.stdout.lines[-3:]
+    end_lines = (
+        result.stdout.lines[-4:]
+        if sys.version_info >= (3, 11)
+        else result.stdout.lines[-3:]
+    )
 
     if exc == SystemExit:
         assert end_lines == [
             f'INTERNALERROR>   File "{c1}", line 4, in pytest_sessionstart',
             'INTERNALERROR>     raise SystemExit("boom")',
+            *(
+                ("INTERNALERROR>     ^^^^^^^^^^^^^^^^^^^^^^^^",)
+                if sys.version_info >= (3, 11)
+                else ()
+            ),
             "INTERNALERROR> SystemExit: boom",
         ]
     else:
         assert end_lines == [
             f'INTERNALERROR>   File "{c1}", line 4, in pytest_sessionstart',
             'INTERNALERROR>     raise ValueError("boom")',
+            *(
+                ("INTERNALERROR>     ^^^^^^^^^^^^^^^^^^^^^^^^",)
+                if sys.version_info >= (3, 11)
+                else ()
+            ),
             "INTERNALERROR> ValueError: boom",
         ]
     if returncode is False:
@@ -67,14 +81,16 @@ def test_wrap_session_notify_exception(ret_exc, pytester: Pytester) -> None:
 
 @pytest.mark.parametrize("returncode", (None, 42))
 def test_wrap_session_exit_sessionfinish(
-    returncode: int | None, pytester: Pytester
+    returncode: Optional[int], pytester: Pytester
 ) -> None:
     pytester.makeconftest(
-        f"""
+        """
         import pytest
         def pytest_sessionfinish():
             pytest.exit(reason="exit_pytest_sessionfinish", returncode={returncode})
-    """
+    """.format(
+            returncode=returncode
+        )
     )
     result = pytester.runpytest()
     if returncode:
@@ -120,152 +136,70 @@ class TestResolveCollectionArgument:
 
     def test_file(self, invocation_path: Path) -> None:
         """File and parts."""
-        assert resolve_collection_argument(
-            invocation_path, "src/pkg/test.py", 0
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg/test.py",
-            parts=[],
-            parametrization=None,
-            module_name=None,
-            original_index=0,
+        assert resolve_collection_argument(invocation_path, "src/pkg/test.py") == (
+            invocation_path / "src/pkg/test.py",
+            [],
+        )
+        assert resolve_collection_argument(invocation_path, "src/pkg/test.py::") == (
+            invocation_path / "src/pkg/test.py",
+            [""],
         )
         assert resolve_collection_argument(
-            invocation_path, "src/pkg/test.py::", 10
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg/test.py",
-            parts=[""],
-            parametrization=None,
-            module_name=None,
-            original_index=10,
-        )
+            invocation_path, "src/pkg/test.py::foo::bar"
+        ) == (invocation_path / "src/pkg/test.py", ["foo", "bar"])
         assert resolve_collection_argument(
-            invocation_path, "src/pkg/test.py::foo::bar", 20
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg/test.py",
-            parts=["foo", "bar"],
-            parametrization=None,
-            module_name=None,
-            original_index=20,
-        )
-        assert resolve_collection_argument(
-            invocation_path, "src/pkg/test.py::foo::bar::", 30
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg/test.py",
-            parts=["foo", "bar", ""],
-            parametrization=None,
-            module_name=None,
-            original_index=30,
-        )
-        assert resolve_collection_argument(
-            invocation_path, "src/pkg/test.py::foo::bar[a,b,c]", 40
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg/test.py",
-            parts=["foo", "bar"],
-            parametrization="[a,b,c]",
-            module_name=None,
-            original_index=40,
-        )
+            invocation_path, "src/pkg/test.py::foo::bar::"
+        ) == (invocation_path / "src/pkg/test.py", ["foo", "bar", ""])
 
     def test_dir(self, invocation_path: Path) -> None:
         """Directory and parts."""
-        assert resolve_collection_argument(
-            invocation_path, "src/pkg", 0
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg",
-            parts=[],
-            parametrization=None,
-            module_name=None,
-            original_index=0,
+        assert resolve_collection_argument(invocation_path, "src/pkg") == (
+            invocation_path / "src/pkg",
+            [],
         )
 
         with pytest.raises(
             UsageError, match=r"directory argument cannot contain :: selection parts"
         ):
-            resolve_collection_argument(invocation_path, "src/pkg::", 0)
+            resolve_collection_argument(invocation_path, "src/pkg::")
 
         with pytest.raises(
             UsageError, match=r"directory argument cannot contain :: selection parts"
         ):
-            resolve_collection_argument(invocation_path, "src/pkg::foo::bar", 0)
+            resolve_collection_argument(invocation_path, "src/pkg::foo::bar")
 
-    @pytest.mark.parametrize("namespace_package", [False, True])
-    def test_pypath(self, namespace_package: bool, invocation_path: Path) -> None:
+    def test_pypath(self, invocation_path: Path) -> None:
         """Dotted name and parts."""
-        if namespace_package:
-            # Namespace package doesn't have to contain __init__py
-            (invocation_path / "src/pkg/__init__.py").unlink()
-
         assert resolve_collection_argument(
-            invocation_path, "pkg.test", 0, as_pypath=True
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg/test.py",
-            parts=[],
-            parametrization=None,
-            module_name="pkg.test",
-            original_index=0,
-        )
+            invocation_path, "pkg.test", as_pypath=True
+        ) == (invocation_path / "src/pkg/test.py", [])
         assert resolve_collection_argument(
-            invocation_path, "pkg.test::foo::bar", 0, as_pypath=True
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg/test.py",
-            parts=["foo", "bar"],
-            parametrization=None,
-            module_name="pkg.test",
-            original_index=0,
-        )
-        assert resolve_collection_argument(
-            invocation_path,
-            "pkg",
-            0,
-            as_pypath=True,
-            consider_namespace_packages=namespace_package,
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg",
-            parts=[],
-            parametrization=None,
-            module_name="pkg",
-            original_index=0,
+            invocation_path, "pkg.test::foo::bar", as_pypath=True
+        ) == (invocation_path / "src/pkg/test.py", ["foo", "bar"])
+        assert resolve_collection_argument(invocation_path, "pkg", as_pypath=True) == (
+            invocation_path / "src/pkg",
+            [],
         )
 
         with pytest.raises(
             UsageError, match=r"package argument cannot contain :: selection parts"
         ):
             resolve_collection_argument(
-                invocation_path,
-                "pkg::foo::bar",
-                0,
-                as_pypath=True,
-                consider_namespace_packages=namespace_package,
+                invocation_path, "pkg::foo::bar", as_pypath=True
             )
 
     def test_parametrized_name_with_colons(self, invocation_path: Path) -> None:
-        assert resolve_collection_argument(
-            invocation_path, "src/pkg/test.py::test[a::b]", 0
-        ) == CollectionArgument(
-            path=invocation_path / "src/pkg/test.py",
-            parts=["test"],
-            parametrization="[a::b]",
-            module_name=None,
-            original_index=0,
+        ret = resolve_collection_argument(
+            invocation_path, "src/pkg/test.py::test[a::b]"
         )
-
-    @pytest.mark.parametrize(
-        "arg", ["x.py[a]", "x.py[a]::foo", "x/y.py[a]::foo::bar", "x.py[a]::foo[b]"]
-    )
-    def test_path_parametrization_not_allowed(
-        self, invocation_path: Path, arg: str
-    ) -> None:
-        with pytest.raises(
-            UsageError, match=r"path cannot contain \[\] parametrization"
-        ):
-            resolve_collection_argument(invocation_path, arg, 0)
+        assert ret == (invocation_path / "src/pkg/test.py", ["test[a::b]"])
 
     def test_does_not_exist(self, invocation_path: Path) -> None:
         """Given a file/module that does not exist raises UsageError."""
         with pytest.raises(
             UsageError, match=re.escape("file or directory not found: foobar")
         ):
-            resolve_collection_argument(invocation_path, "foobar", 0)
+            resolve_collection_argument(invocation_path, "foobar")
 
         with pytest.raises(
             UsageError,
@@ -273,33 +207,22 @@ class TestResolveCollectionArgument:
                 "module or package not found: foobar (missing __init__.py?)"
             ),
         ):
-            resolve_collection_argument(invocation_path, "foobar", 0, as_pypath=True)
+            resolve_collection_argument(invocation_path, "foobar", as_pypath=True)
 
     def test_absolute_paths_are_resolved_correctly(self, invocation_path: Path) -> None:
         """Absolute paths resolve back to absolute paths."""
         full_path = str(invocation_path / "src")
-        assert resolve_collection_argument(
-            invocation_path, full_path, 0
-        ) == CollectionArgument(
-            path=Path(os.path.abspath("src")),
-            parts=[],
-            parametrization=None,
-            module_name=None,
-            original_index=0,
+        assert resolve_collection_argument(invocation_path, full_path) == (
+            Path(os.path.abspath("src")),
+            [],
         )
 
         # ensure full paths given in the command-line without the drive letter resolve
         # to the full path correctly (#7628)
-        _drive, full_path_without_drive = os.path.splitdrive(full_path)
+        drive, full_path_without_drive = os.path.splitdrive(full_path)
         assert resolve_collection_argument(
-            invocation_path, full_path_without_drive, 0
-        ) == CollectionArgument(
-            path=Path(os.path.abspath("src")),
-            parts=[],
-            parametrization=None,
-            module_name=None,
-            original_index=0,
-        )
+            invocation_path, full_path_without_drive
+        ) == (Path(os.path.abspath("src")), [])
 
 
 def test_module_full_path_without_drive(pytester: Pytester) -> None:
@@ -330,7 +253,7 @@ def test_module_full_path_without_drive(pytester: Pytester) -> None:
     fn = pytester.path.joinpath("project/tests/dummy_test.py")
     assert fn.is_file()
 
-    _drive, path = os.path.splitdrive(str(fn))
+    drive, path = os.path.splitdrive(str(fn))
 
     result = pytester.runpytest(path, "-v")
     result.stdout.fnmatch_lines(
@@ -339,34 +262,3 @@ def test_module_full_path_without_drive(pytester: Pytester) -> None:
             "* 1 passed in *",
         ]
     )
-
-
-def test_very_long_cmdline_arg(pytester: Pytester) -> None:
-    """
-    Regression test for #11394.
-
-    Note: we could not manage to actually reproduce the error with this code, we suspect
-    GitHub runners are configured to support very long paths, however decided to leave
-    the test in place in case this ever regresses in the future.
-    """
-    pytester.makeconftest(
-        """
-        import pytest
-
-        def pytest_addoption(parser):
-            parser.addoption("--long-list", dest="long_list", action="store", default="all", help="List of things")
-
-        @pytest.fixture(scope="module")
-        def specified_feeds(request):
-            list_string = request.config.getoption("--long-list")
-            return list_string.split(',')
-        """
-    )
-    pytester.makepyfile(
-        """
-        def test_foo(specified_feeds):
-            assert len(specified_feeds) == 100_000
-        """
-    )
-    result = pytester.runpytest("--long-list", ",".join(["helloworld"] * 100_000))
-    result.stdout.fnmatch_lines("* 1 passed *")

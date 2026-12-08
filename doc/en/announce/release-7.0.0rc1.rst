@@ -38,7 +38,7 @@ Thanks to all the contributors to this release:
 * Emmanuel Arias
 * Emmanuel Meric de Bellefon
 * Eric Liu
-* Freya Bruhin
+* Florian Bruhin
 * GergelyKalmar
 * Graeme Smecher
 * Harshna

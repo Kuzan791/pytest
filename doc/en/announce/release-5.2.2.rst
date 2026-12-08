@@ -16,7 +16,7 @@ Thanks to all who contributed to this release, among them:
 * Anthony Sottile
 * Bruno Oliveira
 * Daniel Hahler
-* Freya Bruhin
+* Florian Bruhin
 * Nattaphoom Chaipreecha
 * Oliver Bestwalter
 * Philipp Loose

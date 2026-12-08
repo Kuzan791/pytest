@@ -13,7 +13,7 @@ Thanks to all who contributed to this release, among them:
 
 * Allan Feldman
 * Bruno Oliveira
-* Freya Bruhin
+* Florian Bruhin
 * Jason R. Coombs
 * Kyle Altendorf
 * Maik Figura

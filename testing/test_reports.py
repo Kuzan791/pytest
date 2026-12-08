@@ -1,16 +1,13 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
+from typing import Sequence
+from typing import Union
 
-from collections.abc import Sequence
-
+import pytest
 from _pytest._code.code import ExceptionChainRepr
 from _pytest._code.code import ExceptionRepr
-from _pytest.approx import approx
 from _pytest.config import Config
 from _pytest.pytester import Pytester
 from _pytest.reports import CollectReport
 from _pytest.reports import TestReport
-import pytest
 
 
 class TestReportSerialization:
@@ -59,16 +56,9 @@ class TestReportSerialization:
         assert isinstance(a.longrepr, ExceptionRepr)
         # Check assembled == rep
         assert a.__dict__.keys() == rep.__dict__.keys()
-        for key in rep.__dict__:
-            if key == "longrepr":
-                continue
-            if key == "_id":
-                # _from_json() reconstructs a NodeId via NodeId.parse() from
-                # the plain nodeid string on the wire; compare by string form
-                # to be independent of any cached state on the instance.
-                assert str(a._id) == str(rep._id)
-                continue
-            assert getattr(a, key) == getattr(rep, key)
+        for key in rep.__dict__.keys():
+            if key != "longrepr":
+                assert getattr(a, key) == getattr(rep, key)
         assert rep.longrepr.reprcrash is not None
         assert a.longrepr.reprcrash is not None
         assert rep.longrepr.reprcrash.lineno == a.longrepr.reprcrash.lineno
@@ -82,20 +72,6 @@ class TestReportSerialization:
         assert rep.longrepr.sections == a.longrepr.sections
         # Missing section attribute PR171
         assert added_section in a.longrepr.sections
-
-    def test_to_json_nodeid_wire_shape(self, pytester: Pytester) -> None:
-        """The JSON wire payload must keep a plain top-level string "nodeid"
-        key (never an internal NodeId object / "_id" key) -- pytest-xdist
-        depends on this exact shape to serialize reports across processes.
-        """
-        reprec = pytester.inline_runsource("def test_a(): pass")
-        reports = reprec.getreports("pytest_runtest_logreport")
-        rep = reports[1]
-        assert rep.when == "call"
-        d = rep._to_json()
-        assert d["nodeid"] == "test_to_json_nodeid_wire_shape.py::test_a"
-        assert d["nodeid"] == rep.nodeid
-        assert "_id" not in d
 
     def test_reprentries_serialization_170(self, pytester: Pytester) -> None:
         """Regarding issue pytest-xdist#170
@@ -122,12 +98,14 @@ class TestReportSerialization:
 
         rep_entries = rep.longrepr.reprtraceback.reprentries
         a_entries = a.longrepr.reprtraceback.reprentries
-        for a_entry, rep_entry in zip(a_entries, rep_entries, strict=True):
+        for i in range(len(a_entries)):
+            rep_entry = rep_entries[i]
             assert isinstance(rep_entry, ReprEntry)
             assert rep_entry.reprfileloc is not None
             assert rep_entry.reprfuncargs is not None
             assert rep_entry.reprlocals is not None
 
+            a_entry = a_entries[i]
             assert isinstance(a_entry, ReprEntry)
             assert a_entry.reprfileloc is not None
             assert a_entry.reprfuncargs is not None
@@ -166,9 +144,9 @@ class TestReportSerialization:
 
         rep_entries = rep.longrepr.reprtraceback.reprentries
         a_entries = a.longrepr.reprtraceback.reprentries
-        for rep_entry, a_entry in zip(rep_entries, a_entries, strict=True):
-            assert isinstance(rep_entry, ReprEntryNative)
-            assert rep_entry.lines == a_entry.lines
+        for i in range(len(a_entries)):
+            assert isinstance(rep_entries[i], ReprEntryNative)
+            assert rep_entries[i].lines == a_entries[i].lines
 
     def test_itemreport_outcomes(self, pytester: Pytester) -> None:
         # This test came originally from test_remote.py in xdist (ca03269).
@@ -299,7 +277,7 @@ class TestReportSerialization:
     ) -> None:
         """Check serialization/deserialization of report objects containing chained exceptions (#5786)"""
         pytester.makepyfile(
-            f"""
+            """
             def foo():
                 raise ValueError('value error')
             def test_a():
@@ -307,25 +285,27 @@ class TestReportSerialization:
                     foo()
                 except ValueError as e:
                     raise RuntimeError('runtime error') from e
-            if {report_class is CollectReport}:
+            if {error_during_import}:
                 test_a()
-        """
+        """.format(
+                error_during_import=report_class is CollectReport
+            )
         )
 
         reprec = pytester.inline_run()
         if report_class is TestReport:
-            reports: Sequence[TestReport] | Sequence[CollectReport] = reprec.getreports(
-                "pytest_runtest_logreport"
-            )
+            reports: Union[
+                Sequence[TestReport], Sequence[CollectReport]
+            ] = reprec.getreports("pytest_runtest_logreport")
             # we have 3 reports: setup/call/teardown
             assert len(reports) == 3
             # get the call report
             report = reports[1]
         else:
             assert report_class is CollectReport
-            # three collection reports: session, test file, directory
+            # two collection reports: session and test file
             reports = reprec.getreports("pytest_collectreport")
-            assert len(reports) == 3
+            assert len(reports) == 2
             report = reports[1]
 
         def check_longrepr(longrepr: ExceptionChainRepr) -> None:
@@ -338,8 +318,8 @@ class TestReportSerialization:
             assert longrepr.sections == [("title", "contents", "=")]
             assert len(longrepr.chain) == 2
             entry1, entry2 = longrepr.chain
-            tb1, _fileloc1, desc1 = entry1
-            tb2, _fileloc2, desc2 = entry2
+            tb1, fileloc1, desc1 = entry1
+            tb2, fileloc2, desc2 = entry2
 
             assert "ValueError('value error')" in str(tb1)
             assert "RuntimeError('runtime error')" in str(tb2)
@@ -396,8 +376,8 @@ class TestReportSerialization:
             assert isinstance(longrepr, ExceptionChainRepr)
             assert len(longrepr.chain) == 2
             entry1, entry2 = longrepr.chain
-            tb1, fileloc1, _desc1 = entry1
-            tb2, fileloc2, _desc2 = entry2
+            tb1, fileloc1, desc1 = entry1
+            tb2, fileloc2, desc2 = entry2
 
             assert "RemoteTraceback" in str(tb1)
             assert "ValueError: value error" in str(tb2)
@@ -429,108 +409,11 @@ class TestReportSerialization:
     ) -> None:
         sub_dir = pytester.path.joinpath("ns")
         sub_dir.mkdir()
-        sub_dir.joinpath("conftest.py").write_text("import unknown", encoding="utf-8")
+        sub_dir.joinpath("conftest.py").write_text("import unknown")
 
         result = pytester.runpytest_subprocess(".")
         result.stdout.fnmatch_lines(["E   *Error: No module named 'unknown'"])
         result.stdout.no_fnmatch_line("ERROR  - *ConftestImportFailure*")
-
-    def test_report_timestamps_match_duration(self, pytester: Pytester, mock_timing):
-        reprec = pytester.inline_runsource(
-            """
-            import pytest
-            from _pytest import timing
-            @pytest.fixture
-            def fixture_():
-                timing.sleep(5)
-                yield
-                timing.sleep(5)
-            def test_1(fixture_): timing.sleep(10)
-        """
-        )
-        reports = reprec.getreports("pytest_runtest_logreport")
-        assert len(reports) == 3
-        for report in reports:
-            data = report._to_json()
-            loaded_report = TestReport._from_json(data)
-            assert loaded_report.stop - loaded_report.start == approx(report.duration)
-
-    @pytest.mark.parametrize(
-        "first_skip_reason, second_skip_reason, skip_reason_output",
-        [("A", "B", "(A; B)"), ("A", "A", "(A)")],
-    )
-    def test_exception_group_with_only_skips(
-        self,
-        pytester: Pytester,
-        first_skip_reason: str,
-        second_skip_reason: str,
-        skip_reason_output: str,
-    ):
-        """
-        Test that when an ExceptionGroup with only Skipped exceptions is raised in teardown,
-        it is reported as a single skipped test, not as an error.
-        This is a regression test for issue #13537.
-        """
-        pytester.makepyfile(
-            test_it=f"""
-            import pytest
-            @pytest.fixture
-            def fixA():
-                yield
-                pytest.skip(reason="{first_skip_reason}")
-            @pytest.fixture
-            def fixB():
-                yield
-                pytest.skip(reason="{second_skip_reason}")
-            def test_skip(fixA, fixB):
-                assert True
-            """
-        )
-        result = pytester.runpytest("-v")
-        result.assert_outcomes(passed=1, skipped=1)
-        out = result.stdout.str()
-        assert skip_reason_output in out
-        assert "ERROR at teardown" not in out
-
-    @pytest.mark.parametrize(
-        "use_item_location, skip_file_location",
-        [(True, "test_it.py"), (False, "runner.py")],
-    )
-    def test_exception_group_skips_use_item_location(
-        self, pytester: Pytester, use_item_location: bool, skip_file_location: str
-    ):
-        """
-        Regression for #13537:
-        If any skip inside an ExceptionGroup has _use_item_location=True,
-        the report location should point to the test item, not the fixture teardown.
-        """
-        pytester.makepyfile(
-            test_it=f"""
-            import pytest
-            @pytest.fixture
-            def fix_item1():
-                yield
-                exc = pytest.skip.Exception("A")
-                exc._use_item_location = True
-                raise exc
-            @pytest.fixture
-            def fix_item2():
-                yield
-                exc = pytest.skip.Exception("B")
-                exc._use_item_location = {use_item_location}
-                raise exc
-            def test_both(fix_item1, fix_item2):
-                assert True
-            """
-        )
-        result = pytester.runpytest("-rs")
-        result.assert_outcomes(passed=1, skipped=1)
-
-        out = result.stdout.str()
-        # Both reasons should appear
-        assert "A" and "B" in out
-        # Crucially, the skip should be attributed to the test item, not teardown
-        assert skip_file_location in out
 
 
 class TestHooks:
@@ -567,7 +450,7 @@ class TestHooks:
         )
         reprec = pytester.inline_run()
         reports = reprec.getreports("pytest_collectreport")
-        assert len(reports) == 3
+        assert len(reports) == 2
         for rep in reports:
             data = pytestconfig.hook.pytest_report_to_serializable(
                 config=pytestconfig, report=rep

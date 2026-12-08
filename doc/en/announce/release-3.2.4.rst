@@ -15,7 +15,7 @@ Thanks to all who contributed to this release, among them:
 * Christian Boelsen
 * Christoph Buchner
 * Daw-Ran Liou
-* Freya Bruhin
+* Florian Bruhin
 * Franck Michea
 * Leonard Lausen
 * Matty G

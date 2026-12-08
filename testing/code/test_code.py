@@ -1,18 +1,15 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import re
 import sys
 from types import FrameType
 from unittest import mock
 
+import pytest
 from _pytest._code import Code
 from _pytest._code import ExceptionInfo
 from _pytest._code import Frame
 from _pytest._code import Source
 from _pytest._code.code import ExceptionChainRepr
 from _pytest._code.code import ReprFuncArgs
-import pytest
 
 
 def test_ne() -> None:
@@ -85,8 +82,10 @@ def test_code_from_func() -> None:
 def test_unicode_handling() -> None:
     value = "ąć".encode()
 
-    with pytest.raises(Exception) as excinfo:
+    def f() -> None:
         raise Exception(value)
+
+    excinfo = pytest.raises(Exception, f)
     str(excinfo)
 
 
@@ -114,20 +113,6 @@ def test_code_getargs() -> None:
 
     c4 = Code.from_function(f4)
     assert c4.getargs(var=True) == ("x", "y", "z")
-
-    def f5(x, *y, **z):
-        a1 = a2 = a3 = a4 = a5 = a6 = 1  # noqa: F841
-
-    c5 = Code.from_function(f5)
-    f5(1, 2, 3, z=4)  # cover function body
-    assert c5.getargs(var=True) == ("x", "y", "z")
-
-    def f6(x, *y, kw=1, **z):
-        a1 = a2 = a3 = a4 = a5 = a6 = 1  # noqa: F841
-
-    c6 = Code.from_function(f6)
-    f6(1, 2, kw=3, z=4)  # cover function body
-    assert c6.getargs(var=True) == ("x", "kw", "y", "z")
 
 
 def test_frame_getargs() -> None:
@@ -160,7 +145,7 @@ class TestExceptionInfo:
     def test_bad_getsource(self) -> None:
         try:
             if False:
-                pass  # type: ignore[unreachable]
+                pass
             else:
                 assert False
         except AssertionError:
@@ -176,7 +161,7 @@ class TestTracebackEntry:
     def test_getsource(self) -> None:
         try:
             if False:
-                pass  # type: ignore[unreachable]
+                pass
             else:
                 assert False
         except AssertionError:

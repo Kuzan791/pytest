@@ -1,22 +1,17 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-from itertools import zip_longest
 import os
-from pathlib import Path
 import sys
 import textwrap
+from pathlib import Path
 
+import pytest
+from _pytest import fixtures
 from _pytest.compat import getfuncargnames
 from _pytest.config import ExitCode
-from _pytest.fixtures import deduplicate_names
-from _pytest.fixtures import ParamValueKey
-from _pytest.fixtures import TopRequest
+from _pytest.fixtures import FixtureRequest
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pytester import get_public_names
 from _pytest.pytester import Pytester
 from _pytest.python import Function
-import pytest
 
 
 def test_getfuncargnames_functions():
@@ -50,69 +45,7 @@ def test_getfuncargnames_methods():
         def f(self, arg1, arg2="hello"):
             raise NotImplementedError()
 
-        def g(self, /, arg1, arg2="hello"):
-            raise NotImplementedError()
-
-        def h(self, *, arg1, arg2="hello"):
-            raise NotImplementedError()
-
-        def j(self, arg1, *, arg2, arg3="hello"):
-            raise NotImplementedError()
-
-        def k(self, /, arg1, *, arg2, arg3="hello"):
-            raise NotImplementedError()
-
     assert getfuncargnames(A().f) == ("arg1",)
-    assert getfuncargnames(A().g) == ("arg1",)
-    assert getfuncargnames(A().h) == ("arg1",)
-    assert getfuncargnames(A().j) == ("arg1", "arg2")
-    assert getfuncargnames(A().k) == ("arg1", "arg2")
-
-
-def test_bound_method_fixtures_custom_collector(pytester: Pytester) -> None:
-    """Custom collectors can supply already-bound methods (#6750)."""
-    pytester.makeconftest(
-        """
-        import pytest
-
-        def pytest_pycollect_makeitem(collector, name, obj):
-            if isinstance(collector, pytest.Class) and name.startswith("test_"):
-                return pytest.Function.from_parent(
-                    collector,
-                    name=name,
-                    callobj=getattr(collector.newinstance(), name),
-                )
-        """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture
-        def value():
-            return 42
-
-        class TestBound:
-            def test_instance(self, value):
-                assert value == 42
-
-            def test_positional_only_receiver(self, /, value):
-                assert value == 42
-
-            def test_keyword_only_fixture(self, *, value):
-                assert value == 42
-
-            @classmethod
-            def test_classmethod(cls, value):
-                assert value == 42
-
-            @staticmethod
-            def test_staticmethod(value):
-                assert value == 42
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=5)
 
 
 def test_getfuncargnames_staticmethod():
@@ -140,16 +73,6 @@ def test_getfuncargnames_staticmethod_inherited() -> None:
     assert getfuncargnames(B.static, cls=B) == ("arg1", "arg2")
 
 
-@pytest.mark.skipif(
-    sys.version_info >= (3, 13),
-    reason="""\
-In python 3.13, this will raise FutureWarning:
-functools.partial will be a method descriptor in future Python versions;
-wrap it in staticmethod() if you want to preserve the old behavior
-
-But the wrapped 'functools.partial' is tested by 'test_getfuncargnames_staticmethod_partial' below.
-""",
-)
 def test_getfuncargnames_partial():
     """Check getfuncargnames for methods defined with functools.partial (#5701)"""
     import functools
@@ -190,37 +113,6 @@ class TestFillFixtures:
             *fixture*some*not found*
             *xyzsomething*
             """
-        )
-
-    def test_fixture_not_found_nodeid_fallback(self, pytester: Pytester) -> None:
-        """Test for fallback string nodeid handling in fixture not found error.
-
-        This test can be deleted with FIXTURE_NODEID_DEPRECATED deprecation.
-        """
-        pytester.makeconftest(
-            """
-            import pytest
-
-            def pytest_collection_finish(session):
-                session._fixturemanager._register_fixture(
-                    name="does_exist",
-                    func=lambda: 0,
-                    nodeid="",
-                )
-            """
-        )
-        pytester.makepyfile(
-            """
-            def test_it(does_not_exist): pass
-            """
-        )
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.TESTS_FAILED
-        result.stdout.fnmatch_lines(
-            [
-                "*fixture 'does_not_exist' not found*",
-                "*available fixtures: *does_exist*",
-            ]
         )
 
     def test_detect_recursive_dependency_error(self, pytester: Pytester) -> None:
@@ -395,8 +287,7 @@ class TestFillFixtures:
                 def spam():
                     return 'spam'
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         testfile = subdir.joinpath("test_spam.py")
         testfile.write_text(
@@ -405,8 +296,7 @@ class TestFillFixtures:
                 def test_spam(spam):
                     assert spam == "spam"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*1 passed*"])
@@ -469,8 +359,7 @@ class TestFillFixtures:
                 def spam(request):
                     return request.param
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         testfile = subdir.joinpath("test_spam.py")
         testfile.write_text(
@@ -482,8 +371,7 @@ class TestFillFixtures:
                     assert spam == params['spam']
                     params['spam'] += 1
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*3 passed*"])
@@ -515,8 +403,7 @@ class TestFillFixtures:
                 def spam(request):
                     return request.param
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         testfile = subdir.joinpath("test_spam.py")
         testfile.write_text(
@@ -528,8 +415,7 @@ class TestFillFixtures:
                     assert spam == params['spam']
                     params['spam'] += 1
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*3 passed*"])
@@ -668,40 +554,6 @@ class TestFillFixtures:
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*2 passed*"])
 
-    @pytest.mark.xfail(reason="not handled currently")
-    def test_override_parametrized_fixture_via_transitive_fixture(
-        self, pytester: Pytester
-    ) -> None:
-        """Test that overriding a parametrized fixture works even the super
-        fixture is requested only transitively.
-
-        Regression test for #7737.
-        """
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture(params=[1, 2])
-            def foo(request):
-                return request.param
-
-            @pytest.fixture
-            def bar(foo):
-                return foo
-
-            class TestIt:
-                @pytest.fixture
-                def foo(self, bar):
-                    return bar * 2
-
-                def test_it(self, foo):
-                    pass
-            """
-        )
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.OK
-        result.assert_outcomes(passed=2)
-
     def test_autouse_fixture_plugin(self, pytester: Pytester) -> None:
         # A fixture from a plugin has no baseid set, which screwed up
         # the autouse fixture handling.
@@ -801,7 +653,7 @@ class TestRequestBasic:
         """
         )
         assert isinstance(item, Function)
-        req = TopRequest(item, _ispytest=True)
+        req = fixtures.FixtureRequest(item, _ispytest=True)
         assert req.function == item.obj
         assert req.keywords == item.keywords
         assert hasattr(req.module, "test_func")
@@ -841,9 +693,10 @@ class TestRequestBasic:
         """
         )
         (item1,) = pytester.genitems([modcol])
-        assert isinstance(item1, Function)
         assert item1.name == "test_method"
-        arg2fixturedefs = TopRequest(item1, _ispytest=True)._arg2fixturedefs
+        arg2fixturedefs = fixtures.FixtureRequest(
+            item1, _ispytest=True
+        )._arg2fixturedefs
         assert len(arg2fixturedefs) == 1
         assert arg2fixturedefs["something"][0].argname == "something"
 
@@ -853,7 +706,7 @@ class TestRequestBasic:
     )
     def test_request_garbage(self, pytester: Pytester) -> None:
         try:
-            import xdist  # noqa: F401
+            import xdist  # noqa
         except ImportError:
             pass
         else:
@@ -862,7 +715,7 @@ class TestRequestBasic:
             """
             import sys
             import pytest
-            from _pytest.fixtures import RequestFixtureDef
+            from _pytest.fixtures import PseudoFixtureDef
             import gc
 
             @pytest.fixture(autouse=True)
@@ -875,7 +728,7 @@ class TestRequestBasic:
 
                 try:
                     gc.collect()
-                    leaked = [x for _ in gc.garbage if isinstance(_, RequestFixtureDef)]
+                    leaked = [x for _ in gc.garbage if isinstance(_, PseudoFixtureDef)]
                     assert leaked == []
                 finally:
                     gc.set_debug(original)
@@ -948,115 +801,6 @@ class TestRequestBasic:
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["* 2 passed in *"])
-
-    def test_getfixturevalue_teardown_previously_requested_does_not_warn(
-        self, pytester: Pytester
-    ) -> None:
-        """Test that requesting a fixture during teardown that was previously
-        requested is OK (#12882).
-
-        Note: this is still kinda dubious so don't let this test lock you in to
-        allowing this behavior forever...
-        """
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture
-            def fix(request, tmp_path):
-                yield
-                assert request.getfixturevalue("tmp_path") == tmp_path
-
-            def test_it(fix):
-                pass
-        """
-        )
-        result = pytester.runpytest("-Werror")
-        result.assert_outcomes(passed=1)
-
-    def test_getfixturevalue_teardown_new_fixture_deprecated(
-        self, pytester: Pytester
-    ) -> None:
-        """Test that requesting a fixture during teardown that was not
-        previously requested raises a deprecation warning (#12882).
-
-        Note: this is a case that previously worked but will become a hard
-        error after the deprecation is completed.
-        """
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture(scope="session")
-            def resource():
-                return "value"
-
-            @pytest.fixture
-            def fix(request):
-                yield
-                with pytest.warns(
-                    pytest.PytestRemovedIn10Warning,
-                    match=r'Calling request\\.getfixturevalue\\("resource"\\) during teardown is deprecated',
-                ):
-                    assert request.getfixturevalue("resource") == "value"
-
-            def test_it(fix):
-                pass
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1)
-
-    def test_getfixturevalue_teardown_new_inactive_fixture_errors(
-        self, pytester: Pytester
-    ) -> None:
-        """Test that requesting a fixture during teardown that was not
-        previously requested raises an error (#12882)."""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture
-            def fix(request):
-                yield
-                request.getfixturevalue("tmp_path")
-
-            def test_it(fix):
-                pass
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1, errors=1)
-        result.stdout.fnmatch_lines(
-            [
-                (
-                    '*The fixture value for "tmp_path" is not available during '
-                    "teardown because it was not previously requested.*"
-                ),
-            ]
-        )
-
-    def test_getfixturevalue_teardown_new_inactive_fixture_errors_top_request(
-        self, pytester: Pytester
-    ) -> None:
-        """Test that requesting a fixture during teardown that was not
-        previously requested raises an error (tricky case) (#12882)."""
-        pytester.makepyfile(
-            """
-            def test_it(request):
-                request.addfinalizer(lambda: request.getfixturevalue("tmp_path"))
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1, errors=1)
-        result.stdout.fnmatch_lines(
-            [
-                (
-                    '*The fixture value for "tmp_path" is not available during '
-                    "teardown because it was not previously requested.*"
-                ),
-            ]
-        )
 
     def test_getfixturevalue(self, pytester: Pytester) -> None:
         item = pytester.getitem(
@@ -1182,9 +926,8 @@ class TestRequestBasic:
         self, pytester: Pytester
     ) -> None:
         """
-        Ensure exceptions raised during teardown by finalizers are suppressed
-        until all finalizers are called, then re-raised together in an
-        exception group (#2440)
+        Ensure exceptions raised during teardown by a finalizer are suppressed
+        until all finalizers are called, re-raising the first exception (#2440)
         """
         pytester.makepyfile(
             """
@@ -1211,23 +954,14 @@ class TestRequestBasic:
         """
         )
         result = pytester.runpytest()
-        result.assert_outcomes(passed=2, errors=1)
         result.stdout.fnmatch_lines(
-            [
-                '  | *ExceptionGroup: errors while tearing down fixture "subrequest" of <Function test_first> (2 sub-exceptions)',  # noqa: E501
-                "  +-+---------------- 1 ----------------",
-                "    | Exception: Error in something fixture",
-                "    +---------------- 2 ----------------",
-                "    | Exception: Error in excepts fixture",
-                "    +------------------------------------",
-            ],
+            ["*Exception: Error in excepts fixture", "* 2 passed, 1 error in *"]
         )
 
     def test_request_getmodulepath(self, pytester: Pytester) -> None:
         modcol = pytester.getmodulecol("def test_somefunc(): pass")
         (item,) = pytester.genitems([modcol])
-        assert isinstance(item, Function)
-        req = TopRequest(item, _ispytest=True)
+        req = fixtures.FixtureRequest(item, _ispytest=True)
         assert req.path == modcol.path
 
     def test_request_fixturenames(self, pytester: Pytester) -> None:
@@ -1256,20 +990,17 @@ class TestRequestBasic:
     def test_request_fixturenames_dynamic_fixture(self, pytester: Pytester) -> None:
         """Regression test for #3057"""
         pytester.copy_example("fixtures/test_getfixturevalue_dynamic.py")
-        result = pytester.runpytest("-vv")
+        result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*1 passed*"])
 
     def test_setupdecorator_and_xunit(self, pytester: Pytester) -> None:
         pytester.makepyfile(
             """
             import pytest
-
             values = []
-
             @pytest.fixture(scope='module', autouse=True)
             def setup_module():
                 values.append("module")
-
             @pytest.fixture(autouse=True)
             def setup_function():
                 values.append("function")
@@ -1277,28 +1008,18 @@ class TestRequestBasic:
             def test_func():
                 pass
 
-            class TestClass:
+            class TestClass(object):
                 @pytest.fixture(scope="class", autouse=True)
-                @classmethod
-                def setup_class(cls):
+                def setup_class(self):
                     values.append("class")
-
                 @pytest.fixture(autouse=True)
                 def setup_method(self):
                     values.append("method")
-
                 def test_method(self):
                     pass
-
             def test_all():
-                assert values == [
-                    "module",
-                    "function",
-                    "class",
-                    "function",
-                    "method",
-                    "function",
-                ]
+                assert values == ["module", "function", "class",
+                             "function", "method", "function"]
         """
         )
         reprec = pytester.inline_run("-v")
@@ -1316,11 +1037,10 @@ class TestRequestBasic:
                 def arg1():
                     pass
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         p = b.joinpath("test_module.py")
-        p.write_text("def test_func(arg1): pass", encoding="utf-8")
+        p.write_text("def test_func(arg1): pass")
         result = pytester.runpytest(p, "--fixtures")
         assert result.ret == 0
         result.stdout.fnmatch_lines(
@@ -1370,8 +1090,7 @@ class TestRequestBasic:
 
 class TestRequestSessionScoped:
     @pytest.fixture(scope="session")
-    @staticmethod
-    def session_request(request):
+    def session_request(self, request):
         return request
 
     @pytest.mark.parametrize("name", ["path", "module"])
@@ -1385,7 +1104,7 @@ class TestRequestSessionScoped:
 
 class TestRequestMarking:
     def test_applymarker(self, pytester: Pytester) -> None:
-        item1, _item2 = pytester.getitems(
+        item1, item2 = pytester.getitems(
             """
             import pytest
 
@@ -1399,8 +1118,7 @@ class TestRequestMarking:
                     pass
         """
         )
-        assert isinstance(item1, Function)
-        req1 = TopRequest(item1, _ispytest=True)
+        req1 = fixtures.FixtureRequest(item1, _ispytest=True)
         assert "xfail" not in item1.keywords
         req1.applymarker(pytest.mark.xfail)
         assert "xfail" in item1.keywords
@@ -1511,9 +1229,8 @@ class TestFixtureUsages:
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(
             [
-                "*ScopeMismatch*Requesting fixture stack*",
+                "*ScopeMismatch*involved factories*",
                 "test_receives_funcargs_scope_mismatch.py:6:  def arg2(arg1)",
-                "Requested fixture:",
                 "test_receives_funcargs_scope_mismatch.py:2:  def arg1()",
                 "*1 error*",
             ]
@@ -1539,13 +1256,7 @@ class TestFixtureUsages:
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(
-            [
-                "*ScopeMismatch*Requesting fixture stack*",
-                "* def arg2(arg1)",
-                "Requested fixture:",
-                "* def arg1()",
-                "*1 error*",
-            ],
+            ["*ScopeMismatch*involved factories*", "* def arg2*", "*1 error*"]
         )
 
     def test_invalid_scope(self, pytester: Pytester) -> None:
@@ -1568,7 +1279,7 @@ class TestFixtureUsages:
     @pytest.mark.parametrize("scope", ["function", "session"])
     def test_parameters_without_eq_semantics(self, scope, pytester: Pytester) -> None:
         pytester.makepyfile(
-            f"""
+            """
             class NoEq1:  # fails on `a == b` statement
                 def __eq__(self, _):
                     raise RuntimeError
@@ -1590,7 +1301,9 @@ class TestFixtureUsages:
 
             def test2(no_eq):
                 pass
-        """
+        """.format(
+                scope=scope
+            )
         )
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*4 passed*"])
@@ -1686,23 +1399,6 @@ class TestFixtureUsages:
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=2)
-
-    def test_empty_usefixtures_marker(self, pytester: Pytester) -> None:
-        """Empty usefixtures() marker issues a warning (#12439)."""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.mark.usefixtures()
-            def test_one():
-                assert 1 == 1
-        """
-        )
-        result = pytester.runpytest()
-        result.stdout.fnmatch_lines(
-            "*PytestWarning: usefixtures() in test_empty_usefixtures_marker.py::test_one"
-            " without arguments has no effect"
-        )
 
     def test_usefixtures_ini(self, pytester: Pytester) -> None:
         pytester.makeini(
@@ -1826,95 +1522,6 @@ class TestFixtureUsages:
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["* 2 passed in *"])
 
-    def test_parameterized_fixture_caching(self, pytester: Pytester) -> None:
-        """Regression test for #12600."""
-        pytester.makepyfile(
-            """
-            import pytest
-            from itertools import count
-
-            CACHE_MISSES = count(0)
-
-            def pytest_generate_tests(metafunc):
-                if "my_fixture" in metafunc.fixturenames:
-                    # Use unique objects for parametrization (as opposed to small strings
-                    # and small integers which are singletons).
-                    metafunc.parametrize("my_fixture", [[1], [2]], indirect=True)
-
-            @pytest.fixture(scope='session')
-            def my_fixture(request):
-                next(CACHE_MISSES)
-
-            def test1(my_fixture):
-                pass
-
-            def test2(my_fixture):
-                pass
-
-            def teardown_module():
-                assert next(CACHE_MISSES) == 2
-            """
-        )
-        result = pytester.runpytest()
-        result.stdout.no_fnmatch_line("* ERROR at teardown *")
-
-    def test_unwrapping_pytest_fixture(self, pytester: Pytester) -> None:
-        """Ensure the unwrap method on `FixtureFunctionDefinition` correctly wraps and unwraps methods and functions"""
-        pytester.makepyfile(
-            """
-            import pytest
-            import inspect
-
-            class FixtureFunctionDefTestClass:
-                def __init__(self) -> None:
-                    self.i = 10
-
-                @pytest.fixture
-                def fixture_function_def_test_method(self):
-                    return self.i
-
-
-            @pytest.fixture
-            def fixture_function_def_test_func():
-                return 9
-
-
-            def test_get_wrapped_func_returns_method():
-                obj = FixtureFunctionDefTestClass()
-                wrapped_function_result = (
-                    obj.fixture_function_def_test_method._get_wrapped_function()
-                )
-                assert inspect.ismethod(wrapped_function_result)
-                assert wrapped_function_result() == 10
-
-
-            def test_get_wrapped_func_returns_function():
-                assert fixture_function_def_test_func._get_wrapped_function()() == 9
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=2)
-
-    def test_fixture_wrapped_looks_liked_wrapped_function(
-        self, pytester: Pytester
-    ) -> None:
-        """Ensure that `FixtureFunctionDefinition` behaves like the function it wrapped."""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture
-            def fixture_function_def_test_func():
-                return 9
-            fixture_function_def_test_func.__doc__ = "documentation"
-
-            def test_fixture_has_same_doc():
-                assert fixture_function_def_test_func.__doc__ == "documentation"
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1)
-
 
 class TestFixtureManagerParseFactories:
     @pytest.fixture
@@ -1959,7 +1566,7 @@ class TestFixtureManagerParseFactories:
             """
             def test_hello(item, fm):
                 for name in ("fm", "hello", "item"):
-                    faclist = fm.getfixturedefs(name, item)
+                    faclist = fm.getfixturedefs(name, item.nodeid)
                     assert len(faclist) == 1
                     fac = faclist[0]
                     assert fac.func.__name__ == name
@@ -1983,7 +1590,7 @@ class TestFixtureManagerParseFactories:
                 def hello(self, request):
                     return "class"
                 def test_hello(self, item, fm):
-                    faclist = fm.getfixturedefs("hello", item)
+                    faclist = fm.getfixturedefs("hello", item.nodeid)
                     print(faclist)
                     assert len(faclist) == 3
 
@@ -1993,38 +1600,6 @@ class TestFixtureManagerParseFactories:
             """
         )
         reprec = pytester.inline_run("-s")
-        reprec.assertoutcome(passed=1)
-
-    def test_register_fixture_ordered_by_visibility(self, pytester: Pytester) -> None:
-        """A fixturedef registered for a more specific node takes precedence
-        over one registered for a more general (ancestor) node, regardless of
-        the order in which they were registered (#14513)."""
-        pytester.makeconftest(
-            """
-            import pytest
-
-            @pytest.hookimpl(wrapper=True)
-            def pytest_collection(session):
-                result = yield
-                item = session.items[0]
-                pytest.register_fixture(name="fix", func=lambda: "session1", node=session)
-                # For coverage; can be removed once nodeid= deprecation is over.
-                fm = session._fixturemanager
-                fm._register_fixture(name="fix", func=lambda: "session-legacy", nodeid="")
-                fm._register_fixture(name="fix", func=lambda: "broken-legacy", nodeid="broken")
-                pytest.register_fixture(name="fix", func=lambda fix: f"item1-{fix}", node=item)
-                pytest.register_fixture(name="fix", func=lambda fix: f"item2-{fix}", node=item)
-                pytest.register_fixture(name="fix", func=lambda: "session2", node=session)
-                return result
-            """
-        )
-        pytester.makepyfile(
-            """
-            def test(fix):
-                assert fix == "item2-item1-session2"
-            """
-        )
-        reprec = pytester.inline_run()
         reprec.assertoutcome(passed=1)
 
     def test_parsefactories_relative_node_ids(
@@ -2042,8 +1617,7 @@ class TestFixtureManagerParseFactories:
             def one():
                 return 1
             """
-            ),
-            encoding="utf-8",
+            )
         )
         package.joinpath("test_x.py").write_text(
             textwrap.dedent(
@@ -2051,8 +1625,7 @@ class TestFixtureManagerParseFactories:
                 def test_x(one):
                     assert one == 1
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         sub = package.joinpath("sub")
         sub.mkdir()
@@ -2065,8 +1638,7 @@ class TestFixtureManagerParseFactories:
                 def one():
                     return 2
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         sub.joinpath("test_y.py").write_text(
             textwrap.dedent(
@@ -2074,8 +1646,7 @@ class TestFixtureManagerParseFactories:
                 def test_x(one):
                     assert one == 2
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=2)
@@ -2100,8 +1671,7 @@ class TestFixtureManagerParseFactories:
                 def teardown_module():
                     values[:] = []
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         package.joinpath("test_x.py").write_text(
             textwrap.dedent(
@@ -2110,8 +1680,7 @@ class TestFixtureManagerParseFactories:
                 def test_x():
                     assert values == ["package"]
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         package = pytester.mkdir("package2")
         package.joinpath("__init__.py").write_text(
@@ -2123,8 +1692,7 @@ class TestFixtureManagerParseFactories:
                 def teardown_module():
                     values[:] = []
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         package.joinpath("test_x.py").write_text(
             textwrap.dedent(
@@ -2133,8 +1701,7 @@ class TestFixtureManagerParseFactories:
                 def test_x():
                     assert values == ["package2"]
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=2)
@@ -2147,7 +1714,7 @@ class TestFixtureManagerParseFactories:
         )
         pytester.syspathinsert(pytester.path.name)
         package = pytester.mkdir("package")
-        package.joinpath("__init__.py").write_text("", encoding="utf-8")
+        package.joinpath("__init__.py").write_text("")
         package.joinpath("conftest.py").write_text(
             textwrap.dedent(
                 """\
@@ -2164,8 +1731,7 @@ class TestFixtureManagerParseFactories:
                     yield values
                     values.pop()
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         package.joinpath("test_x.py").write_text(
             textwrap.dedent(
@@ -2176,8 +1742,7 @@ class TestFixtureManagerParseFactories:
                 def test_package(one):
                     assert values == ["package-auto", "package"]
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=2)
@@ -2221,7 +1786,7 @@ class TestAutouseDiscovery:
             """
             from _pytest.pytester import get_public_names
             def test_check_setup(item, fm):
-                autousenames = list(fm._getautousenames(item))
+                autousenames = list(fm._getautousenames(item.nodeid))
                 assert len(get_public_names(autousenames)) == 2
                 assert "perfunction2" in autousenames
                 assert "perfunction" in autousenames
@@ -2327,12 +1892,8 @@ class TestAutouseDiscovery:
         """
         )
         conftest.rename(a.joinpath(conftest.name))
-        a.joinpath("test_something.py").write_text(
-            "def test_func(): pass", encoding="utf-8"
-        )
-        b.joinpath("test_otherthing.py").write_text(
-            "def test_func(): pass", encoding="utf-8"
-        )
+        a.joinpath("test_something.py").write_text("def test_func(): pass")
+        b.joinpath("test_otherthing.py").write_text("def test_func(): pass")
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(
             """
@@ -2378,8 +1939,7 @@ class TestAutouseManagement:
                     import sys
                     sys._myapp = "hello"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         sub = pkgdir.joinpath("tests")
         sub.mkdir()
@@ -2392,8 +1952,7 @@ class TestAutouseManagement:
                 def test_app():
                     assert sys._myapp == "hello"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         reprec = pytester.inline_run("-s")
         reprec.assertoutcome(passed=1)
@@ -2518,7 +2077,9 @@ class TestAutouseManagement:
         reprec = pytester.inline_run("-v", "-s", "--confcutdir", pytester.path)
         reprec.assertoutcome(passed=8)
         config = reprec.getcalls("pytest_unconfigure")[0].config
-        values = config.pluginmanager._getconftestmodules(p)[0].values
+        values = config.pluginmanager._getconftestmodules(
+            p, importmode="prepend", rootpath=pytester.path
+        )[0].values
         assert values == ["fin_a1", "fin_a2", "fin_b1", "fin_b2"] * 2
 
     def test_scope_ordering(self, pytester: Pytester) -> None:
@@ -2548,44 +2109,30 @@ class TestAutouseManagement:
         pytester.makepyfile(
             """
             import pytest
-
             values = []
-
             def pytest_generate_tests(metafunc):
                 if metafunc.cls is None:
                     assert metafunc.function is test_finish
                 if metafunc.cls is not None:
                     metafunc.parametrize("item", [1,2], scope="class")
-
-            class TestClass:
+            class TestClass(object):
                 @pytest.fixture(scope="class", autouse=True)
-                @classmethod
-                def setup_teardown(cls, item):
+                def addteardown(self, item, request):
                     values.append("setup-%d" % item)
-                    yield
-                    values.append("teardown-%d" % item)
-
+                    request.addfinalizer(lambda: values.append("teardown-%d" % item))
                 def test_step1(self, item):
                     values.append("step1-%d" % item)
-
                 def test_step2(self, item):
                     values.append("step2-%d" % item)
 
             def test_finish():
-                assert values == [
-                    "setup-1",
-                    "step1-1",
-                    "step2-1",
-                    "teardown-1",
-                    "setup-2",
-                    "step1-2",
-                    "step2-2",
-                    "teardown-2",
-                ]
-            """
+                print(values)
+                assert values == ["setup-1", "step1-1", "step2-1", "teardown-1",
+                             "setup-2", "step1-2", "step2-2", "teardown-2",]
+        """
         )
-        result = pytester.inline_run("-vv")
-        result.assertoutcome(passed=5)
+        reprec = pytester.inline_run("-s")
+        reprec.assertoutcome(passed=5)
 
     def test_ordering_autouse_before_explicit(self, pytester: Pytester) -> None:
         pytester.makepyfile(
@@ -2613,14 +2160,14 @@ class TestAutouseManagement:
     ) -> None:
         """#226"""
         pytester.makepyfile(
-            f"""
+            """
             import pytest
             values = []
-            @pytest.fixture({param1})
+            @pytest.fixture(%(param1)s)
             def arg1(request):
                 request.addfinalizer(lambda: values.append("fin1"))
                 values.append("new1")
-            @pytest.fixture({param2})
+            @pytest.fixture(%(param2)s)
             def arg2(request, arg1):
                 request.addfinalizer(lambda: values.append("fin2"))
                 values.append("new2")
@@ -2630,28 +2177,10 @@ class TestAutouseManagement:
             def test_check():
                 assert values == ["new1", "new2", "fin2", "fin1"]
         """
+            % locals()
         )
         reprec = pytester.inline_run("-s")
         reprec.assertoutcome(passed=2)
-
-    def test_reordering_catastrophic_performance(self, pytester: Pytester) -> None:
-        """Check that a certain high-scope parametrization pattern doesn't cause
-        a catasrophic slowdown.
-
-        Regression test for #12355.
-        """
-        pytester.makepyfile("""
-            import pytest
-
-            params = tuple("abcdefghijklmnopqrstuvwxyz")
-            @pytest.mark.parametrize(params, [range(len(params))] * 3, scope="module")
-            def test_parametrize(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u, v, w, x, y, z):
-                pass
-        """)
-
-        result = pytester.runpytest()
-
-        result.assert_outcomes(passed=3)
 
 
 class TestFixtureMarker:
@@ -2702,43 +2231,18 @@ class TestFixtureMarker:
         This was a regression introduced in the fix for #736.
         """
         pytester.makepyfile(
-            f"""
+            """
             import pytest
 
             @pytest.fixture(params=[1, 2])
             def fixt(request):
                 return request.param
 
-            @pytest.mark.parametrize({param_args}, [(3, 'x'), (4, 'x')])
+            @pytest.mark.parametrize(%s, [(3, 'x'), (4, 'x')])
             def test_foo(fixt, val):
                 pass
         """
-        )
-        reprec = pytester.inline_run()
-        reprec.assertoutcome(passed=2)
-
-    def test_override_parametrized_fixture_with_indirect(
-        self, pytester: Pytester
-    ) -> None:
-        """Make sure a parametrized argument can override a parametrized fixture.
-
-        This was a regression introduced in the fix for #736.
-        """
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture(params=["a"])
-            def fixt(request):
-                return request.param * 2
-
-            def test_fixt(fixt):
-                assert fixt == "aa"
-
-            @pytest.mark.parametrize("fixt", ['b'], indirect=True)
-            def test_indirect(fixt):
-                assert fixt == "bb"
-            """
+            % param_args
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=2)
@@ -2932,33 +2436,6 @@ class TestFixtureMarker:
         assert result.ret != 0
         result.stdout.fnmatch_lines(
             ["*ScopeMismatch*You tried*function*session*request*"]
-        )
-
-    def test_scope_mismatch_already_computed_dynamic(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            test_it="""
-                import pytest
-
-                @pytest.fixture(scope="function")
-                def fixfunc(): pass
-
-                @pytest.fixture(scope="module")
-                def fixmod(fixfunc): pass
-
-                def test_it(request, fixfunc):
-                    request.getfixturevalue("fixmod")
-            """,
-        )
-
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.TESTS_FAILED
-        result.stdout.fnmatch_lines(
-            [
-                "*ScopeMismatch*Requesting fixture stack*",
-                "test_it.py:6:  def fixmod(fixfunc)",
-                "Requested fixture:",
-                "test_it.py:3:  def fixfunc()",
-            ]
         )
 
     def test_dynamic_scope(self, pytester: Pytester) -> None:
@@ -3207,12 +2684,12 @@ class TestFixtureMarker:
             """
             test_dynamic_parametrized_ordering.py::test[flavor1-vxlan] PASSED
             test_dynamic_parametrized_ordering.py::test2[flavor1-vxlan] PASSED
-            test_dynamic_parametrized_ordering.py::test[flavor1-vlan] PASSED
-            test_dynamic_parametrized_ordering.py::test2[flavor1-vlan] PASSED
-            test_dynamic_parametrized_ordering.py::test[flavor2-vlan] PASSED
-            test_dynamic_parametrized_ordering.py::test2[flavor2-vlan] PASSED
             test_dynamic_parametrized_ordering.py::test[flavor2-vxlan] PASSED
             test_dynamic_parametrized_ordering.py::test2[flavor2-vxlan] PASSED
+            test_dynamic_parametrized_ordering.py::test[flavor2-vlan] PASSED
+            test_dynamic_parametrized_ordering.py::test2[flavor2-vlan] PASSED
+            test_dynamic_parametrized_ordering.py::test[flavor1-vlan] PASSED
+            test_dynamic_parametrized_ordering.py::test2[flavor1-vlan] PASSED
         """
         )
 
@@ -3351,7 +2828,7 @@ class TestFixtureMarker:
         ]
         import pprint
 
-        pprint.pprint(list(zip_longest(values, expected)))
+        pprint.pprint(list(zip(values, expected)))
         assert values == expected
 
     def test_parametrized_fixture_teardown_order(self, pytester: Pytester) -> None:
@@ -3365,26 +2842,21 @@ class TestFixtureMarker:
             values = []
 
             class TestClass(object):
-                @pytest.fixture(scope="class", autouse=True)
                 @classmethod
-                def setup1(cls, request, param1):
+                @pytest.fixture(scope="class", autouse=True)
+                def setup1(self, request, param1):
                     values.append(1)
-                    request.addfinalizer(cls.teardown1)
-
+                    request.addfinalizer(self.teardown1)
                 @classmethod
                 def teardown1(self):
                     assert values.pop() == 1
-
                 @pytest.fixture(scope="class", autouse=True)
-                @classmethod
-                def setup2(cls, request, param1):
+                def setup2(self, request, param1):
                     values.append(2)
-                    request.addfinalizer(cls.teardown2)
-
+                    request.addfinalizer(self.teardown2)
                 @classmethod
-                def teardown2(cls):
+                def teardown2(self):
                     assert values.pop() == 2
-
                 def test(self):
                     pass
 
@@ -3398,7 +2870,7 @@ class TestFixtureMarker:
             *3 passed*
         """
         )
-        assert result.ret == 0
+        result.stdout.no_fnmatch_line("*error*")
 
     def test_fixture_finalizer(self, pytester: Pytester) -> None:
         pytester.makeconftest(
@@ -3410,7 +2882,7 @@ class TestFixtureMarker:
             def browser(request):
 
                 def finalize():
-                    sys.stdout.write_text('Finalized', encoding='utf-8')
+                    sys.stdout.write_text('Finalized')
                 request.addfinalizer(finalize)
                 return {}
         """
@@ -3428,8 +2900,7 @@ class TestFixtureMarker:
                 def test_browser(browser):
                     assert browser['visited'] is True
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         reprec = pytester.runpytest("-s")
         for test in ["test_browser"]:
@@ -3540,21 +3011,21 @@ class TestFixtureMarker:
     ) -> None:
         """#246"""
         pytester.makepyfile(
-            f"""
+            """
             import pytest
             values = []
 
-            @pytest.fixture(scope={scope!r}, params=["1"])
+            @pytest.fixture(scope=%(scope)r, params=["1"])
             def fix1(request):
                 return request.param
 
-            @pytest.fixture(scope={scope!r})
+            @pytest.fixture(scope=%(scope)r)
             def fix2(request, base):
                 def cleanup_fix2():
                     assert not values, "base should not have been finalized"
                 request.addfinalizer(cleanup_fix2)
 
-            @pytest.fixture(scope={scope!r})
+            @pytest.fixture(scope=%(scope)r)
             def base(request, fix1):
                 def cleanup_base():
                     values.append("fin_base")
@@ -3568,6 +3039,7 @@ class TestFixtureMarker:
             def test_other():
                 pass
         """
+            % {"scope": scope}
         )
         reprec = pytester.inline_run("-lvs")
         reprec.assertoutcome(passed=3)
@@ -3753,40 +3225,42 @@ class TestRequestScopeAccess:
 
     def test_setup(self, pytester: Pytester, scope, ok, error) -> None:
         pytester.makepyfile(
-            f"""
+            """
             import pytest
-            @pytest.fixture(scope={scope!r}, autouse=True)
+            @pytest.fixture(scope=%r, autouse=True)
             def myscoped(request):
-                for x in {ok.split()}:
+                for x in %r:
                     assert hasattr(request, x)
-                for x in {error.split()}:
-                    with pytest.raises(AttributeError):
-                        getattr(request, x)
+                for x in %r:
+                    pytest.raises(AttributeError, lambda:
+                        getattr(request, x))
                 assert request.session
                 assert request.config
             def test_func():
                 pass
         """
+            % (scope, ok.split(), error.split())
         )
         reprec = pytester.inline_run("-l")
         reprec.assertoutcome(passed=1)
 
     def test_funcarg(self, pytester: Pytester, scope, ok, error) -> None:
         pytester.makepyfile(
-            f"""
+            """
             import pytest
-            @pytest.fixture(scope={scope!r})
+            @pytest.fixture(scope=%r)
             def arg(request):
-                for x in {ok.split()!r}:
+                for x in %r:
                     assert hasattr(request, x)
-                for x in {error.split()!r}:
-                    with pytest.raises(AttributeError):
-                        getattr(request, x)
+                for x in %r:
+                    pytest.raises(AttributeError, lambda:
+                        getattr(request, x))
                 assert request.session
                 assert request.config
             def test_func(arg):
                 pass
         """
+            % (scope, ok.split(), error.split())
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=1)
@@ -3858,37 +3332,11 @@ class TestErrors:
             ["*def gen(qwe123):*", "*fixture*qwe123*not found*", "*1 error*"]
         )
 
-    def test_cached_exception_doesnt_get_longer(self, pytester: Pytester) -> None:
-        """Regression test for #12204."""
-        pytester.makepyfile(
-            """
-            import pytest
-            @pytest.fixture(scope="session")
-            def bad(): 1 / 0
-
-            def test_1(bad): pass
-            def test_2(bad): pass
-            def test_3(bad): pass
-            """
-        )
-
-        result = pytester.runpytest_inprocess("--tb=native")
-        assert result.ret == ExitCode.TESTS_FAILED
-        failures = result.reprec.getfailures()  # type: ignore[attr-defined]
-        assert len(failures) == 3
-        lines1 = failures[1].longrepr.reprtraceback.reprentries[0].lines
-        lines2 = failures[2].longrepr.reprtraceback.reprentries[0].lines
-        assert len(lines1) == len(lines2)
-
 
 class TestShowFixtures:
     def test_funcarg_compat(self, pytester: Pytester) -> None:
         config = pytester.parseconfigure("--funcargs")
         assert config.option.showfixtures
-
-    def test_show_help(self, pytester: Pytester) -> None:
-        result = pytester.runpytest("--fixtures", "--help")
-        assert not result.ret
 
     def test_show_fixtures(self, pytester: Pytester) -> None:
         result = pytester.runpytest("--fixtures")
@@ -3929,7 +3377,7 @@ class TestShowFixtures:
             """
             *tmp_path -- *
             *fixtures defined from*
-            *arg1 -- test_show_fixtures_testmodule.py:5*
+            *arg1 -- test_show_fixtures_testmodule.py:6*
             *hello world*
         """
         )
@@ -3989,10 +3437,10 @@ class TestShowFixtures:
             textwrap.dedent(
                 """\
                 * fixtures defined from test_show_fixtures_trimmed_doc *
-                arg1 -- test_show_fixtures_trimmed_doc.py:2
+                arg2 -- test_show_fixtures_trimmed_doc.py:10
                     line1
                     line2
-                arg2 -- test_show_fixtures_trimmed_doc.py:9
+                arg1 -- test_show_fixtures_trimmed_doc.py:3
                     line1
                     line2
                 """
@@ -4018,7 +3466,7 @@ class TestShowFixtures:
             textwrap.dedent(
                 """\
                 * fixtures defined from test_show_fixtures_indented_doc *
-                fixture1 -- test_show_fixtures_indented_doc.py:2
+                fixture1 -- test_show_fixtures_indented_doc.py:3
                     line1
                         indented line
                 """
@@ -4046,7 +3494,7 @@ class TestShowFixtures:
             textwrap.dedent(
                 """\
                 * fixtures defined from test_show_fixtures_indented_doc_first_line_unindented *
-                fixture1 -- test_show_fixtures_indented_doc_first_line_unindented.py:2
+                fixture1 -- test_show_fixtures_indented_doc_first_line_unindented.py:3
                     line1
                     line2
                         indented line
@@ -4074,7 +3522,7 @@ class TestShowFixtures:
             textwrap.dedent(
                 """\
                 * fixtures defined from test_show_fixtures_indented_in_class *
-                fixture1 -- test_show_fixtures_indented_in_class.py:3
+                fixture1 -- test_show_fixtures_indented_in_class.py:4
                     line1
                     line2
                         indented line
@@ -4114,11 +3562,11 @@ class TestShowFixtures:
         result.stdout.fnmatch_lines(
             """
             * fixtures defined from test_a *
-            fix_a -- test_a.py:3
+            fix_a -- test_a.py:4
                 Fixture A
 
             * fixtures defined from test_b *
-            fix_b -- test_b.py:3
+            fix_b -- test_b.py:4
                 Fixture B
         """
         )
@@ -4154,11 +3602,11 @@ class TestShowFixtures:
         result.stdout.fnmatch_lines(
             """
             * fixtures defined from conftest *
-            arg1 -- conftest.py:2
+            arg1 -- conftest.py:3
                 Hello World in conftest.py
 
             * fixtures defined from test_show_fixtures_with_same_name *
-            arg1 -- test_show_fixtures_with_same_name.py:2
+            arg1 -- test_show_fixtures_with_same_name.py:3
                 Hi from test module
         """
         )
@@ -4171,31 +3619,6 @@ class TestShowFixtures:
             @pytest.fixture
             def foo():
                 raise NotImplementedError()
-
-    def test_show_fixtures_deprecated_nodeid_fixture(self, pytester: Pytester) -> None:
-        """Test for fallback string nodeid handling in showfixtures.
-
-        This test can be deleted with FIXTURE_NODEID_DEPRECATED deprecation.
-        """
-        pytester.makeconftest(
-            """
-            import pytest
-
-            def pytest_collection_finish(session):
-                session._fixturemanager._register_fixture(
-                    name="does_exist",
-                    func=lambda: 0,
-                    nodeid="",
-                )
-            """
-        )
-
-        result = pytester.runpytest("--fixtures")
-        result.stdout.fnmatch_lines(
-            [
-                "*does_exist -- conftest.py:*",
-            ]
-        )
 
 
 class TestContextManagerFixtureFuncs:
@@ -4351,7 +3774,7 @@ class TestParameterizedSubRequest:
                 "The requested fixture has no parameter defined for test:",
                 "    test_call_from_fixture.py::test_foo",
                 "Requested fixture 'fix_with_param' defined in:",
-                "test_call_from_fixture.py:3",
+                "test_call_from_fixture.py:4",
                 "Requested here:",
                 "test_call_from_fixture.py:9",
                 "*1 error in*",
@@ -4377,7 +3800,7 @@ class TestParameterizedSubRequest:
                 "The requested fixture has no parameter defined for test:",
                 "    test_call_from_test.py::test_foo",
                 "Requested fixture 'fix_with_param' defined in:",
-                "test_call_from_test.py:3",
+                "test_call_from_test.py:4",
                 "Requested here:",
                 "test_call_from_test.py:8",
                 "*1 failed*",
@@ -4408,7 +3831,7 @@ class TestParameterizedSubRequest:
                 "    test_external_fixture.py::test_foo",
                 "",
                 "Requested fixture 'fix_with_param' defined in:",
-                "conftest.py:3",
+                "conftest.py:4",
                 "Requested here:",
                 "test_external_fixture.py:2",
                 "*1 failed*",
@@ -4428,8 +3851,7 @@ class TestParameterizedSubRequest:
                 def fix_with_param(request):
                     return request.param
                 """
-            ),
-            encoding="utf-8",
+            )
         )
 
         testfile = tests_dir.joinpath("test_foos.py")
@@ -4441,8 +3863,7 @@ class TestParameterizedSubRequest:
                 def test_foo(request):
                     request.getfixturevalue('fix_with_param')
                 """
-            ),
-            encoding="utf-8",
+            )
         )
 
         os.chdir(tests_dir)
@@ -4454,7 +3875,7 @@ class TestParameterizedSubRequest:
                 "    test_foos.py::test_foo",
                 "",
                 "Requested fixture 'fix_with_param' defined in:",
-                f"{fixfile}:3",
+                f"{fixfile}:4",
                 "Requested here:",
                 "test_foos.py:4",
                 "*1 failed*",
@@ -4471,7 +3892,7 @@ class TestParameterizedSubRequest:
                 "    test_foos.py::test_foo",
                 "",
                 "Requested fixture 'fix_with_param' defined in:",
-                f"{fixfile}:3",
+                f"{fixfile}:4",
                 "Requested here:",
                 f"{testfile}:4",
                 "*1 failed*",
@@ -4522,177 +3943,6 @@ def test_pytest_fixture_setup_and_post_finalizer_hook(pytester: Pytester) -> Non
     )
 
 
-def test_fixture_post_finalizer_called_once(pytester: Pytester) -> None:
-    """Test that pytest_fixture_post_finalizer is called only once per fixture teardown.
-
-    When a fixture depends on multiple parametrized fixtures and all their parameters
-    change at the same time, the dependent fixture should be torn down only once,
-    and pytest_fixture_post_finalizer should be called only once for it.
-    """
-    pytester.makeconftest(
-        """
-        import pytest
-
-        finalizer_calls = []
-
-        def pytest_fixture_post_finalizer(fixturedef, request):
-            finalizer_calls.append(fixturedef.argname)
-
-        @pytest.fixture(autouse=True)
-        def check_finalizer_calls(request):
-            yield
-            # After each test, verify no duplicate finalizer calls.
-            if finalizer_calls:
-                assert len(finalizer_calls) == len(set(finalizer_calls)), (
-                    f"Duplicate finalizer calls detected: {finalizer_calls}"
-                )
-                finalizer_calls.clear()
-        """
-    )
-    pytester.makepyfile(
-        test_fixtures="""
-        import pytest
-
-        @pytest.fixture(scope="session")
-        def foo(request):
-            return request.param
-
-        @pytest.fixture(scope="session")
-        def bar(request):
-            return request.param
-
-        @pytest.fixture(scope="session")
-        def baz(foo, bar):
-            return f"{foo}-{bar}"
-
-        @pytest.mark.parametrize("foo,bar", [(1, 1)], indirect=True)
-        def test_first(foo, bar, baz):
-            assert foo == 1
-            assert bar == 1
-            assert baz == "1-1"
-
-        @pytest.mark.parametrize("foo,bar", [(2, 2)], indirect=True)
-        def test_second(foo, bar, baz):
-            assert foo == 2
-            assert bar == 2
-            assert baz == "2-2"
-        """
-    )
-    result = pytester.runpytest("-v")
-    # The test passes, which means no duplicate finalizer calls were detected
-    # by the check_finalizer_calls autouse fixture.
-    result.assert_outcomes(passed=2)
-
-
-def test_fixture_post_finalizer_hook_exception(pytester: Pytester) -> None:
-    """Test that exceptions in pytest_fixture_post_finalizer hook are caught.
-
-    Also verifies that the fixture cache is properly reset even when the
-    post_finalizer hook raises an exception, so the fixture can be rebuilt
-    in subsequent tests.
-    """
-    pytester.makeconftest(
-        """
-        import pytest
-
-        def pytest_fixture_post_finalizer(fixturedef, request):
-            if "test_first" in request.node.nodeid:
-                raise RuntimeError("Error in post finalizer hook")
-
-        @pytest.fixture
-        def my_fixture(request):
-            yield request.node.nodeid
-        """
-    )
-    pytester.makepyfile(
-        test_fixtures="""
-        def test_first(my_fixture):
-            assert "test_first" in my_fixture
-
-        def test_second(my_fixture):
-            assert "test_second" in my_fixture
-        """
-    )
-    result = pytester.runpytest("-v", "--setup-show")
-    result.assert_outcomes(passed=2, errors=1)
-    result.stdout.fnmatch_lines(
-        [
-            "*test_first*PASSED",
-            "*test_first*ERROR",
-            "*RuntimeError: Error in post finalizer hook*",
-        ]
-    )
-    # Verify fixture is setup twice (rebuilt for test_second despite error).
-    result.stdout.fnmatch_lines(
-        [
-            "test_fixtures.py::test_first ",
-            "        SETUP    F my_fixture",
-            "        test_fixtures.py::test_first (fixtures used: my_fixture, request) PASSED",
-            "test_fixtures.py::test_first ERROR",
-            "test_fixtures.py::test_second ",
-            "        SETUP    F my_fixture",
-            "        test_fixtures.py::test_second (fixtures used: my_fixture, request) PASSED",
-            "        TEARDOWN F my_fixture",
-        ],
-        consecutive=True,
-    )
-
-
-class TestParamValueKey:
-    """Unit tests for the equivalence key used by `reorder_items` (#8914)."""
-
-    def test_equal_hashable_values(self) -> None:
-        # Build equal-but-not-identical values to exercise the ``==`` path
-        # rather than the identity shortcut.
-        v1, v2 = tuple([1, 2]), tuple([1, 2])  # noqa: C409
-        assert v1 is not v2
-        k1, k2 = ParamValueKey(v1, 0), ParamValueKey(v2, 1)
-        assert k1 == k2
-        assert hash(k1) == hash(k2)
-
-    def test_identical_value(self) -> None:
-        value = object()
-        assert ParamValueKey(value, 0) == ParamValueKey(value, 1)
-
-    def test_unequal_hashable_values(self) -> None:
-        assert ParamValueKey("a", 0) != ParamValueKey("b", 0)
-
-    def test_equal_values_of_different_type(self) -> None:
-        # 1 == True == 1.0 in Python, but grouping them could change which
-        # value an adjacent test's fixture is set up with, so the key keeps
-        # them apart.
-        assert ParamValueKey(1, 0) != ParamValueKey(True, 0)
-        assert ParamValueKey(1, 0) != ParamValueKey(1.0, 0)
-
-    def test_value_key_never_equals_index_key(self) -> None:
-        # hash(0) == hash(ParamValueKey({}, 0)._key) here, so these could
-        # collide in a dict bucket; they must still compare unequal.
-        assert ParamValueKey(0, 0) != ParamValueKey({}, 0)
-        assert ParamValueKey({}, 0) != ParamValueKey(0, 0)
-
-    def test_unhashable_values_compare_by_index(self) -> None:
-        assert ParamValueKey({"a": 1}, 0) == ParamValueKey({"b": 2}, 0)
-        assert ParamValueKey({"a": 1}, 0) != ParamValueKey({"a": 1}, 1)
-
-    def test_exotic_eq(self) -> None:
-        class Exotic:
-            def __eq__(self, other: object) -> bool:
-                raise ValueError("cannot compare")
-
-            def __hash__(self) -> int:
-                return 0
-
-        assert ParamValueKey(Exotic(), 0) != ParamValueKey(Exotic(), 0)
-
-    def test_other_types(self) -> None:
-        assert ParamValueKey("a", 0) != "a"
-        assert ParamValueKey("a", 0).__eq__("a") is NotImplemented
-
-    def test_repr(self) -> None:
-        assert repr(ParamValueKey("a", 0)) == "ParamValueKey(value='a')"
-        assert repr(ParamValueKey({}, 3)) == "ParamValueKey(index=3)"
-
-
 class TestScopeOrdering:
     """Class of tests that ensure fixtures are ordered based on their scopes (#2405)"""
 
@@ -4729,78 +3979,64 @@ class TestScopeOrdering:
         """
         )
         items, _ = pytester.inline_genitems()
-        assert isinstance(items[0], Function)
-        request = TopRequest(items[0], _ispytest=True)
-        assert request.fixturenames == ["m1", "f1"]
+        request = FixtureRequest(items[0], _ispytest=True)
+        assert request.fixturenames == "m1 f1".split()
 
-    def test_func_closure_with_native_fixtures(self, pytester: Pytester) -> None:
-        """Sanity check that verifies the order returned by the closures and the
-        actual fixture execution order: the execution order may differ because
-        of fixture inter-dependencies."""
+    def test_func_closure_with_native_fixtures(
+        self, pytester: Pytester, monkeypatch: MonkeyPatch
+    ) -> None:
+        """Sanity check that verifies the order returned by the closures and the actual fixture execution order:
+        The execution order may differ because of fixture inter-dependencies.
+        """
+        monkeypatch.setattr(pytest, "FIXTURE_ORDER", [], raising=False)
         pytester.makepyfile(
             """
             import pytest
 
-            fixture_order = []
+            FIXTURE_ORDER = pytest.FIXTURE_ORDER
 
             @pytest.fixture(scope="session")
             def s1():
-                fixture_order.append("s1")
+                FIXTURE_ORDER.append('s1')
 
             @pytest.fixture(scope="package")
             def p1():
-                fixture_order.append("p1")
+                FIXTURE_ORDER.append('p1')
 
             @pytest.fixture(scope="module")
             def m1():
-                fixture_order.append("m1")
+                FIXTURE_ORDER.append('m1')
 
-            @pytest.fixture(scope="session")
+            @pytest.fixture(scope='session')
             def my_tmp_path_factory():
-                fixture_order.append("my_tmp_path_factory")
+                FIXTURE_ORDER.append('my_tmp_path_factory')
 
             @pytest.fixture
             def my_tmp_path(my_tmp_path_factory):
-                fixture_order.append("my_tmp_path")
+                FIXTURE_ORDER.append('my_tmp_path')
 
             @pytest.fixture
             def f1(my_tmp_path):
-                fixture_order.append("f1")
+                FIXTURE_ORDER.append('f1')
 
             @pytest.fixture
             def f2():
-                fixture_order.append("f2")
+                FIXTURE_ORDER.append('f2')
 
-            def test_foo(f1, p1, m1, f2, s1):
-                # Actual fixture execution differs from static order: dependent
-                # fixtures must be created first ("my_tmp_path").
-                assert fixture_order == [
-                    "my_tmp_path_factory",
-                    "s1",
-                    "p1",
-                    "m1",
-                    "my_tmp_path",
-                    "f1",
-                    "f2",
-                ]
+            def test_foo(f1, p1, m1, f2, s1): pass
         """
         )
         items, _ = pytester.inline_genitems()
-        assert isinstance(items[0], Function)
-        request = TopRequest(items[0], _ispytest=True)
-        # Static order of fixtures based on their scope and position in the
-        # parameter list.
-        assert request.fixturenames == [
-            "my_tmp_path_factory",
-            "s1",
-            "p1",
-            "m1",
-            "f1",
-            "my_tmp_path",
-            "f2",
-        ]
-        result = pytester.runpytest("-vv")
-        result.assert_outcomes(passed=1)
+        request = FixtureRequest(items[0], _ispytest=True)
+        # order of fixtures based on their scope and position in the parameter list
+        assert (
+            request.fixturenames
+            == "s1 my_tmp_path_factory p1 m1 f1 f2 my_tmp_path".split()
+        )
+        pytester.runpytest()
+        # actual fixture execution differs: dependent fixtures must be created first ("my_tmp_path")
+        FIXTURE_ORDER = pytest.FIXTURE_ORDER  # type: ignore[attr-defined]
+        assert FIXTURE_ORDER == "s1 my_tmp_path_factory p1 m1 my_tmp_path f1 f2".split()
 
     def test_func_closure_module(self, pytester: Pytester) -> None:
         pytester.makepyfile(
@@ -4818,9 +4054,8 @@ class TestScopeOrdering:
         """
         )
         items, _ = pytester.inline_genitems()
-        assert isinstance(items[0], Function)
-        request = TopRequest(items[0], _ispytest=True)
-        assert request.fixturenames == ["m1", "f1"]
+        request = FixtureRequest(items[0], _ispytest=True)
+        assert request.fixturenames == "m1 f1".split()
 
     def test_func_closure_scopes_reordered(self, pytester: Pytester) -> None:
         """Test ensures that fixtures are ordered by scope regardless of the order of the parameters, although
@@ -4852,9 +4087,8 @@ class TestScopeOrdering:
         """
         )
         items, _ = pytester.inline_genitems()
-        assert isinstance(items[0], Function)
-        request = TopRequest(items[0], _ispytest=True)
-        assert request.fixturenames == ["s1", "m1", "c1", "f2", "f1"]
+        request = FixtureRequest(items[0], _ispytest=True)
+        assert request.fixturenames == "s1 m1 c1 f2 f1".split()
 
     def test_func_closure_same_scope_closer_root_first(
         self, pytester: Pytester
@@ -4895,9 +4129,8 @@ class TestScopeOrdering:
             }
         )
         items, _ = pytester.inline_genitems()
-        assert isinstance(items[0], Function)
-        request = TopRequest(items[0], _ispytest=True)
-        assert request.fixturenames == ["p_sub", "m_conf", "m_sub", "m_test", "f1"]
+        request = FixtureRequest(items[0], _ispytest=True)
+        assert request.fixturenames == "p_sub m_conf m_sub m_test f1".split()
 
     def test_func_closure_all_scopes_complex(self, pytester: Pytester) -> None:
         """Complex test involving all scopes and mixing autouse with normal fixtures"""
@@ -4940,186 +4173,8 @@ class TestScopeOrdering:
         """
         )
         items, _ = pytester.inline_genitems()
-        assert isinstance(items[0], Function)
-        request = TopRequest(items[0], _ispytest=True)
-        assert request.fixturenames == ["s1", "p1", "m1", "m2", "c1", "f2", "f1"]
-
-    def test_parametrized_package_scope_reordering(self, pytester: Pytester) -> None:
-        """A parameterized package-scoped fixture correctly reorders items to
-        minimize setups & teardowns.
-
-        Regression test for #12328.
-        """
-        pytester.makepyfile(
-            __init__="",
-            conftest="""
-                import pytest
-                @pytest.fixture(scope="package", params=["a", "b"])
-                def fix(request):
-                    return request.param
-            """,
-            test_1="def test1(fix): pass",
-            test_2="def test2(fix): pass",
-        )
-
-        result = pytester.runpytest("--setup-plan")
-        assert result.ret == ExitCode.OK
-        result.stdout.fnmatch_lines(
-            [
-                "  SETUP    P fix['a']",
-                "        test_1.py::test1[a] (fixtures used: fix, request)",
-                "        test_2.py::test2[a] (fixtures used: fix, request)",
-                "  TEARDOWN P fix['a']",
-                "  SETUP    P fix['b']",
-                "        test_1.py::test1[b] (fixtures used: fix, request)",
-                "        test_2.py::test2[b] (fixtures used: fix, request)",
-                "  TEARDOWN P fix['b']",
-            ],
-        )
-
-    def test_reorder_by_param_value_across_parametrize_calls(
-        self, pytester: Pytester
-    ) -> None:
-        """Items parametrized by separate parametrize() calls are grouped by
-        the *value* of higher-scoped parameters, so that equal values share a
-        single fixture setup.
-
-        Regression test for #8914.
-        """
-        pytester.makepyfile(
-            test_8914="""
-                import pytest
-
-                @pytest.fixture(scope="session")
-                def prepare(request):
-                    return request.param
-
-                @pytest.mark.parametrize("prepare", ["dina"], indirect=True, scope="session")
-                def test_1(prepare): pass
-
-                @pytest.mark.parametrize("prepare", ["more"], indirect=True, scope="session")
-                def test_2(prepare): pass
-
-                @pytest.mark.parametrize("prepare", ["dina"], indirect=True, scope="session")
-                def test_3(prepare): pass
-            """
-        )
-        result = pytester.runpytest("--setup-plan")
-        assert result.ret == ExitCode.OK
-        result.stdout.fnmatch_lines(
-            [
-                "SETUP    S prepare['dina']",
-                "        test_8914.py::test_1[dina] (fixtures used: prepare, request)",
-                "        test_8914.py::test_3[dina] (fixtures used: prepare, request)",
-                "TEARDOWN S prepare['dina']",
-                "SETUP    S prepare['more']",
-                "        test_8914.py::test_2[more] (fixtures used: prepare, request)",
-                "TEARDOWN S prepare['more']",
-            ],
-        )
-
-    def test_reorder_unhashable_params_fall_back_to_index(
-        self, pytester: Pytester
-    ) -> None:
-        """Unhashable parameter values are grouped by their index within their
-        parametrize() call, as they were before #8914 was fixed.
-        """
-        pytester.makepyfile(
-            test_unhashable="""
-                import pytest
-
-                @pytest.fixture(scope="module")
-                def fix(request):
-                    return request.param
-
-                @pytest.mark.parametrize("fix", [{"a": 1}, {"b": 2}], indirect=True, scope="module")
-                def test_1(fix): pass
-
-                @pytest.mark.parametrize("fix", [{"a": 1}, {"b": 2}], indirect=True, scope="module")
-                def test_2(fix): pass
-            """
-        )
-        result = pytester.runpytest("--setup-plan")
-        assert result.ret == ExitCode.OK
-        result.stdout.fnmatch_lines(
-            [
-                "    SETUP    M fix[{'a': 1}]",
-                "        test_unhashable.py::test_1[fix0] (fixtures used: fix, request)",
-                "        test_unhashable.py::test_2[fix0] (fixtures used: fix, request)",
-                "    TEARDOWN M fix[{'a': 1}]",
-                "    SETUP    M fix[{'b': 2}]",
-                "        test_unhashable.py::test_1[fix1] (fixtures used: fix, request)",
-                "        test_unhashable.py::test_2[fix1] (fixtures used: fix, request)",
-                "    TEARDOWN M fix[{'b': 2}]",
-            ],
-        )
-
-    def test_reorder_mixed_hashable_unhashable_params(self, pytester: Pytester) -> None:
-        """Hashable and unhashable values parametrizing the same fixture only
-        group with their own kind: values with values, unhashables by index.
-        """
-        pytester.makepyfile(
-            test_mixed="""
-                import pytest
-
-                @pytest.fixture(scope="module")
-                def fix(request):
-                    return request.param
-
-                @pytest.mark.parametrize("fix", [{"a": 1}], indirect=True, scope="module")
-                def test_1(fix): pass
-
-                @pytest.mark.parametrize("fix", ["x"], indirect=True, scope="module")
-                def test_2(fix): pass
-
-                @pytest.mark.parametrize("fix", ["x"], indirect=True, scope="module")
-                def test_3(fix): pass
-            """
-        )
-        result = pytester.runpytest("--setup-plan")
-        assert result.ret == ExitCode.OK
-        result.stdout.fnmatch_lines(
-            [
-                "    SETUP    M fix[{'a': 1}]",
-                "        test_mixed.py::test_1[fix0] (fixtures used: fix, request)",
-                "    TEARDOWN M fix[{'a': 1}]",
-                "    SETUP    M fix['x']",
-                "        test_mixed.py::test_2[x] (fixtures used: fix, request)",
-                "        test_mixed.py::test_3[x] (fixtures used: fix, request)",
-                "    TEARDOWN M fix['x']",
-            ],
-        )
-
-    def test_reorder_params_with_exotic_eq(self, pytester: Pytester) -> None:
-        """Parameter values whose ``__eq__`` raises or returns non-booleans
-        (e.g. numpy arrays) do not break collection or reordering (#6497).
-        """
-        pytester.makepyfile(
-            """
-            import pytest
-
-            class Exotic:
-                def __init__(self, value):
-                    self.value = value
-                def __eq__(self, other):
-                    raise ValueError("cannot compare")
-                def __hash__(self):
-                    return 0
-
-            @pytest.fixture(scope="module")
-            def fix(request):
-                return request.param
-
-            @pytest.mark.parametrize("fix", [Exotic(1)], indirect=True, scope="module")
-            def test_1(fix): pass
-
-            @pytest.mark.parametrize("fix", [Exotic(2)], indirect=True, scope="module")
-            def test_2(fix): pass
-            """
-        )
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.OK
-        result.assert_outcomes(passed=2)
+        request = FixtureRequest(items[0], _ispytest=True)
+        assert request.fixturenames == "s1 p1 m1 m2 c1 f2 f1".split()
 
     def test_multiple_packages(self, pytester: Pytester) -> None:
         """Complex test involving multiple package fixtures. Make sure teardowns
@@ -5137,7 +4192,7 @@ class TestScopeOrdering:
                 └── test_2.py
         """
         root = pytester.mkdir("root")
-        root.joinpath("__init__.py").write_text("values = []", encoding="utf-8")
+        root.joinpath("__init__.py").write_text("values = []")
         sub1 = root.joinpath("sub1")
         sub1.mkdir()
         sub1.joinpath("__init__.py").touch()
@@ -5152,8 +4207,7 @@ class TestScopeOrdering:
                 yield values
                 assert values.pop() == "pre-sub1"
         """
-            ),
-            encoding="utf-8",
+            )
         )
         sub1.joinpath("test_1.py").write_text(
             textwrap.dedent(
@@ -5162,8 +4216,7 @@ class TestScopeOrdering:
             def test_1(fix):
                 assert values == ["pre-sub1"]
         """
-            ),
-            encoding="utf-8",
+            )
         )
         sub2 = root.joinpath("sub2")
         sub2.mkdir()
@@ -5179,8 +4232,7 @@ class TestScopeOrdering:
                 yield values
                 assert values.pop() == "pre-sub2"
         """
-            ),
-            encoding="utf-8",
+            )
         )
         sub2.joinpath("test_2.py").write_text(
             textwrap.dedent(
@@ -5189,8 +4241,7 @@ class TestScopeOrdering:
             def test_2(fix):
                 assert values == ["pre-sub2"]
         """
-            ),
-            encoding="utf-8",
+            )
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=2)
@@ -5237,42 +4288,6 @@ def test_call_fixture_function_error():
 
     with pytest.raises(pytest.fail.Exception):
         assert fix() == 1
-
-
-def test_fixture_double_decorator(pytester: Pytester) -> None:
-    """Check if an error is raised when using @pytest.fixture twice."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture
-        @pytest.fixture
-        def fixt():
-            pass
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(errors=1)
-    result.stdout.fnmatch_lines(
-        [
-            "E * ValueError: @pytest.fixture is being applied more than once to the same function 'fixt'"
-        ]
-    )
-
-
-def test_fixture_class(pytester: Pytester) -> None:
-    """Check if an error is raised when using @pytest.fixture on a class."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture
-        class A:
-            pass
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(errors=1)
 
 
 def test_fixture_param_shadowing(pytester: Pytester) -> None:
@@ -5324,7 +4339,7 @@ def test_fixture_named_request(pytester: Pytester) -> None:
     result.stdout.fnmatch_lines(
         [
             "*'request' is a reserved word for fixtures, use another name:",
-            "  *test_fixture_named_request.py:7",
+            "  *test_fixture_named_request.py:5",
         ]
     )
 
@@ -5453,971 +4468,3 @@ def test_yield_fixture_with_no_value(pytester: Pytester) -> None:
     result.assert_outcomes(errors=1)
     result.stdout.fnmatch_lines([expected])
     assert result.ret == ExitCode.TESTS_FAILED
-
-
-def test_deduplicate_names() -> None:
-    items = deduplicate_names("abacd")
-    assert items == ("a", "b", "c", "d")
-    items = deduplicate_names((*items, "g", "f", "g", "e", "b"))
-    assert items == ("a", "b", "c", "d", "g", "f", "e")
-
-
-def test_staticmethod_classmethod_fixture_instance(pytester: Pytester) -> None:
-    """Ensure that static and class methods get and have access to a fresh
-    instance.
-
-    This also ensures `setup_method` works well with static and class methods.
-
-    Regression test for #12065.
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        class Test:
-            ran_setup_method = False
-            ran_fixture = False
-
-            def setup_method(self):
-                assert not self.ran_setup_method
-                self.ran_setup_method = True
-
-            @pytest.fixture(autouse=True)
-            def fixture(self):
-                assert not self.ran_fixture
-                self.ran_fixture = True
-
-            def test_method(self):
-                assert self.ran_setup_method
-                assert self.ran_fixture
-
-            @staticmethod
-            def test_1(request):
-                assert request.instance.ran_setup_method
-                assert request.instance.ran_fixture
-
-            @classmethod
-            def test_2(cls, request):
-                assert request.instance.ran_setup_method
-                assert request.instance.ran_fixture
-        """
-    )
-    result = pytester.runpytest()
-    assert result.ret == ExitCode.OK
-    result.assert_outcomes(passed=3)
-
-
-def test_scoped_fixture_caching(pytester: Pytester) -> None:
-    """Make sure setup and finalization is only run once when using scoped fixture
-    multiple times."""
-    pytester.makepyfile(
-        """
-        from __future__ import annotations
-
-        from typing import Generator
-
-        import pytest
-        executed: list[str] = []
-        @pytest.fixture(scope="class")
-        def fixture_1() -> Generator[None, None, None]:
-            executed.append("fix setup")
-            yield
-            executed.append("fix teardown")
-
-
-        class TestFixtureCaching:
-            def test_1(self, fixture_1: None) -> None:
-                assert executed == ["fix setup"]
-
-            def test_2(self, fixture_1: None) -> None:
-                assert executed == ["fix setup"]
-
-
-        def test_expected_setup_and_teardown() -> None:
-            assert executed == ["fix setup", "fix teardown"]
-        """
-    )
-    result = pytester.runpytest()
-    assert result.ret == 0
-
-
-def test_scoped_fixture_caching_exception(pytester: Pytester) -> None:
-    """Make sure setup & finalization is only run once for scoped fixture, with a cached exception."""
-    pytester.makepyfile(
-        """
-        from __future__ import annotations
-
-        import pytest
-        executed_crash: list[str] = []
-
-
-        @pytest.fixture(scope="class")
-        def fixture_crash(request: pytest.FixtureRequest) -> None:
-            executed_crash.append("fix_crash setup")
-
-            def my_finalizer() -> None:
-                executed_crash.append("fix_crash teardown")
-
-            request.addfinalizer(my_finalizer)
-
-            raise Exception("foo")
-
-
-        class TestFixtureCachingException:
-            @pytest.mark.xfail
-            def test_crash_1(self, fixture_crash: None) -> None:
-                ...
-
-            @pytest.mark.xfail
-            def test_crash_2(self, fixture_crash: None) -> None:
-                ...
-
-
-        def test_crash_expected_setup_and_teardown() -> None:
-            assert executed_crash == ["fix_crash setup", "fix_crash teardown"]
-        """
-    )
-    result = pytester.runpytest()
-    assert result.ret == 0
-
-
-def test_scoped_fixture_teardown_order(pytester: Pytester) -> None:
-    """
-    Make sure teardowns happen in reverse order of setup with scoped fixtures, when
-    a later test only depends on a subset of scoped fixtures.
-
-    Regression test for https://github.com/pytest-dev/pytest/issues/1489
-    """
-    pytester.makepyfile(
-        """
-        from typing import Generator
-
-        import pytest
-
-
-        last_executed = ""
-
-
-        @pytest.fixture(scope="module")
-        def fixture_1() -> Generator[None, None, None]:
-            global last_executed
-            assert last_executed == ""
-            last_executed = "fixture_1_setup"
-            yield
-            assert last_executed == "fixture_2_teardown"
-            last_executed = "fixture_1_teardown"
-
-
-        @pytest.fixture(scope="module")
-        def fixture_2() -> Generator[None, None, None]:
-            global last_executed
-            assert last_executed == "fixture_1_setup"
-            last_executed = "fixture_2_setup"
-            yield
-            assert last_executed == "run_test"
-            last_executed = "fixture_2_teardown"
-
-
-        def test_fixture_teardown_order(fixture_1: None, fixture_2: None) -> None:
-            global last_executed
-            assert last_executed == "fixture_2_setup"
-            last_executed = "run_test"
-
-
-        def test_2(fixture_1: None) -> None:
-            # This would previously queue an additional teardown of fixture_1,
-            # despite fixture_1's value being cached, which caused fixture_1 to be
-            # torn down before fixture_2 - violating the rule that teardowns should
-            # happen in reverse order of setup.
-            pass
-        """
-    )
-    result = pytester.runpytest()
-    assert result.ret == 0
-
-
-def test_subfixture_teardown_order(pytester: Pytester) -> None:
-    """
-    Make sure fixtures don't re-register their finalization in parent fixtures multiple
-    times, causing ordering failure in their teardowns.
-
-    Regression test for #12135
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        execution_order = []
-
-        @pytest.fixture(scope="class")
-        def fixture_1():
-            ...
-
-        @pytest.fixture(scope="class")
-        def fixture_2(fixture_1):
-            execution_order.append("setup 2")
-            yield
-            execution_order.append("teardown 2")
-
-        @pytest.fixture(scope="class")
-        def fixture_3(fixture_1):
-            execution_order.append("setup 3")
-            yield
-            execution_order.append("teardown 3")
-
-        class TestFoo:
-            def test_initialize_fixtures(self, fixture_2, fixture_3):
-                ...
-
-            # This would previously reschedule fixture_2's finalizer in the parent fixture,
-            # causing it to be torn down before fixture 3.
-            def test_reschedule_fixture_2(self, fixture_2):
-                ...
-
-            # Force finalization directly on fixture_1
-            # Otherwise the cleanup would sequence 3&2 before 1 as normal.
-            @pytest.mark.parametrize("fixture_1", [None], indirect=["fixture_1"])
-            def test_finalize_fixture_1(self, fixture_1):
-                ...
-
-        def test_result():
-            assert execution_order == ["setup 2", "setup 3", "teardown 3", "teardown 2"]
-        """
-    )
-    result = pytester.runpytest()
-    assert result.ret == 0
-
-
-def test_function_scoped_fixture_does_not_accumulate_finalizers(
-    pytester: Pytester,
-) -> None:
-    """
-    Function-scoped fixtures should not register their finalizer with the
-    higher-scoped fixtures they request, otherwise one finalizer accumulates
-    there for every test (#4871).
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture(scope="session")
-        def session_fixture():
-            ...
-
-        @pytest.fixture
-        def function_fixture(session_fixture):
-            ...
-
-        @pytest.mark.parametrize("i", range(5))
-        def test_it(i, function_fixture, request):
-            fixturedef = request._get_active_fixturedef("session_fixture")
-            # Only the pytest_fixture_post_finalizer registered by the
-            # session fixture itself.
-            assert len(fixturedef._finalizers) == 1
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=5)
-
-
-def test_fixture_invalidated_by_wider_scoped_param(pytester: Pytester) -> None:
-    """
-    A class-scoped fixture requesting a parametrized module-scoped fixture must
-    be torn down when the parameter changes, even though the class node is
-    still active (#4871).
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        values = []
-
-        @pytest.fixture(scope="module", params=["a", "b"])
-        def module_param(request):
-            return request.param
-
-        @pytest.fixture(scope="class")
-        def class_fixture(module_param):
-            values.append(module_param)
-            return module_param
-
-        class TestIt:
-            def test_it(self, module_param, class_fixture):
-                assert class_fixture == module_param
-
-        def test_values():
-            assert values == ["a", "b"]
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=3)
-
-
-@pytest.mark.parametrize("scope", ["module", "class"])
-def test_indirect_scope_override_finalized_by_parametrized_dependency(
-    pytester: Pytester, scope: str
-) -> None:
-    """A function-scoped fixture whose scope is widened by indirect
-    parametrization must be finalized when a parametrized fixture it
-    depends on changes its param (#15436)."""
-    pytester.makepyfile(
-        f"""
-        import pytest
-
-        @pytest.fixture(scope="module", params=["first", "second"])
-        def parent(request):
-            resource = {{"name": request.param, "open": True}}
-            yield resource
-            resource["open"] = False
-
-        @pytest.fixture
-        def child(parent):
-            yield parent
-            assert parent["open"]
-
-        class TestIt:
-            @pytest.mark.parametrize("child", [None], indirect=True, scope="{scope}")
-            def test_current_parent(self, child, parent):
-                assert child is parent
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=2)
-
-
-def test_parametrized_fixture_scope_allowed(pytester: Pytester) -> None:
-    """
-    Make sure scope from parametrize does not affect fixture's ability to be
-    depended upon.
-
-    Regression test for #13248
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture(scope="session")
-        def my_fixture(request):
-            return getattr(request, "param", None)
-
-        @pytest.fixture(scope="session")
-        def another_fixture(my_fixture):
-            return my_fixture
-
-        @pytest.mark.parametrize("my_fixture", ["a value"], indirect=True, scope="function")
-        def test_foo(another_fixture):
-            assert another_fixture == "a value"
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=1)
-
-
-def test_collect_positional_only(pytester: Pytester) -> None:
-    """Support the collection of tests with positional-only arguments (#13376)."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        class Test:
-            @pytest.fixture
-            def fix(self):
-                return 1
-
-            def test_method(self, /, fix):
-                assert fix == 1
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=1)
-
-
-def test_parametrization_dependency_pruning(pytester: Pytester) -> None:
-    """Test that when a fixture is dynamically shadowed by parameterization, it
-    is properly pruned and not executed."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-
-        # This fixture should never run because shadowed_fixture is parametrized.
-        @pytest.fixture
-        def boom():
-            raise RuntimeError("BOOM!")
-
-
-        # This fixture is shadowed by metafunc.parametrize in pytest_generate_tests.
-        @pytest.fixture
-        def shadowed_fixture(boom):
-            return "fixture_value"
-
-
-        # Dynamically parametrize shadowed_fixture, replacing the fixture with direct values.
-        def pytest_generate_tests(metafunc):
-            if "shadowed_fixture" in metafunc.fixturenames:
-                metafunc.parametrize("shadowed_fixture", ["param1", "param2"])
-
-
-        # This test should receive shadowed_fixture as a parametrized value, and
-        # boom should not explode.
-        def test_shadowed(shadowed_fixture):
-            assert shadowed_fixture in ["param1", "param2"]
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=2)
-
-
-def test_fixture_closure_with_overrides(pytester: Pytester) -> None:
-    """Test that an item's static fixture closure properly includes transitive
-    dependencies through overridden fixtures (#13773)."""
-    pytester.makeconftest(
-        """
-        import pytest
-
-        @pytest.fixture
-        def db(): pass
-
-        @pytest.fixture
-        def app(db): pass
-        """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        # Overrides conftest-level `app` and requests it.
-        @pytest.fixture
-        def app(app): pass
-
-        class TestClass:
-            # Overrides module-level `app` and requests it.
-            @pytest.fixture
-            def app(self, app): pass
-
-            def test_something(self, request, app):
-                # Both dynamic and static fixture closures should include 'db'.
-                assert 'db' in request.fixturenames
-                assert 'db' in request.node.fixturenames
-                # No dynamic dependencies, should be equal.
-                assert set(request.fixturenames) == set(request.node.fixturenames)
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-def test_fixture_closure_with_overrides_and_intermediary(pytester: Pytester) -> None:
-    """Test that an item's static fixture closure properly includes transitive
-    dependencies through overridden fixtures (#13773).
-
-    A more complicated case than test_fixture_closure_with_overrides, adds an
-    intermediary so the override chain is not direct.
-    """
-    pytester.makeconftest(
-        """
-        import pytest
-
-        @pytest.fixture
-        def db(): pass
-
-        @pytest.fixture
-        def app(db): pass
-
-        @pytest.fixture
-        def intermediate(app): pass
-        """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        # Overrides conftest-level `app` and requests it.
-        @pytest.fixture
-        def app(intermediate): pass
-
-        class TestClass:
-            # Overrides module-level `app` and requests it.
-            @pytest.fixture
-            def app(self, app): pass
-
-            def test_something(self, request, app):
-                # Both dynamic and static fixture closures should include 'db'.
-                assert 'db' in request.fixturenames
-                assert 'db' in request.node.fixturenames
-                # No dynamic dependencies, should be equal.
-                assert set(request.fixturenames) == set(request.node.fixturenames)
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-def test_fixture_closure_with_overrides_and_parametrization(pytester: Pytester) -> None:
-    """Test that an item's static fixture closure properly includes transitive
-    dependencies through overridden fixtures (#13773) when also including
-    parametrization (#14248)."""
-    pytester.makeconftest(
-        """
-        import pytest
-
-        @pytest.fixture
-        def db(): pass
-
-        @pytest.fixture
-        def app(db): pass
-        """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        # Overrides conftest-level `app` and requests it.
-        @pytest.fixture
-        def app(app): pass
-
-        class TestClass:
-            # Overrides module-level `app` and requests it.
-            @pytest.fixture
-            def app(self, app): pass
-
-            @pytest.mark.parametrize("a", [1])
-            def test_something(self, request, app, a):
-                # Both dynamic and static fixture closures should include 'db'.
-                assert 'db' in request.fixturenames
-                assert 'db' in request.node.fixturenames
-                # No dynamic dependencies, should be equal.
-                assert set(request.fixturenames) == set(request.node.fixturenames)
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-def test_fixture_closure_with_broken_override_chain(pytester: Pytester) -> None:
-    """Test that an item's static fixture closure properly includes transitive
-    dependencies through overridden fixtures (#13773).
-
-    A more complicated case than test_fixture_closure_with_overrides, one of the
-    fixtures in the chain doesn't call its super, so it shouldn't be included.
-    """
-    pytester.makeconftest(
-        """
-        import pytest
-
-        @pytest.fixture
-        def db(): pass
-
-        @pytest.fixture
-        def app(db): pass
-        """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        # Overrides conftest-level `app` and *doesn't* request it.
-        @pytest.fixture
-        def app(): pass
-
-        class TestClass:
-            # Overrides module-level `app` and requests it.
-            @pytest.fixture
-            def app(self, app): pass
-
-            def test_something(self, request, app):
-                # Both dynamic and static fixture closures should include 'db'.
-                assert 'db' not in request.fixturenames
-                assert 'db' not in request.node.fixturenames
-                # No dynamic dependencies, should be equal.
-                assert set(request.fixturenames) == set(request.node.fixturenames)
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-def test_fixture_closure_handles_circular_dependencies(pytester: Pytester) -> None:
-    """Test that getfixtureclosure properly handles circular dependencies.
-
-    The test will error in the runtest phase due to the fixture loop,
-    but the closure computation still completes.
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        # Direct circular dependency.
-        @pytest.fixture
-        def fix_a(fix_b): pass
-
-        @pytest.fixture
-        def fix_b(fix_a): pass
-
-        # Indirect circular dependency through multiple fixtures.
-        @pytest.fixture
-        def fix_x(fix_y): pass
-
-        @pytest.fixture
-        def fix_y(fix_z): pass
-
-        @pytest.fixture
-        def fix_z(fix_x): pass
-
-        def test_circular_deps(fix_a, fix_x):
-            pass
-        """
-    )
-    items, _hookrec = pytester.inline_genitems()
-    assert isinstance(items[0], Function)
-    assert items[0].fixturenames == ["fix_a", "fix_b", "fix_x", "fix_y", "fix_z"]
-
-
-def test_fixture_closure_handles_diamond_dependencies(pytester: Pytester) -> None:
-    """Test that getfixtureclosure properly handles diamond dependencies."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture
-        def db(): pass
-
-        @pytest.fixture
-        def user(db): pass
-
-        @pytest.fixture
-        def session(db): pass
-
-        @pytest.fixture
-        def app(user, session): pass
-
-        def test_diamond_deps(request, app):
-            assert request.node.fixturenames == ["request", "app", "user", "db", "session"]
-            assert request.fixturenames == ["request", "app", "user", "db", "session"]
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-def test_fixture_closure_with_complex_override_and_shared_deps(
-    pytester: Pytester,
-) -> None:
-    """Test that shared dependencies in override chains are processed only once."""
-    pytester.makeconftest(
-        """
-        import pytest
-
-        @pytest.fixture
-        def db(): pass
-
-        @pytest.fixture
-        def cache(): pass
-
-        @pytest.fixture
-        def settings(): pass
-
-        @pytest.fixture
-        def app(db, cache, settings): pass
-        """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        # Override app, but also directly use cache and settings.
-        # This creates multiple paths to the same fixtures.
-        @pytest.fixture
-        def app(app, cache, settings): pass
-
-        class TestClass:
-            # Another override that uses both app and cache.
-            @pytest.fixture
-            def app(self, app, cache): pass
-
-            def test_shared_deps(self, request, app):
-                assert request.node.fixturenames == ["request", "app", "db", "cache", "settings"]
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-def test_fixture_closure_with_parametrize_ignore(pytester: Pytester) -> None:
-    """Test that getfixtureclosure properly handles parametrization argnames
-    which override a fixture."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture
-        def fix1(fix2): pass
-
-        @pytest.fixture
-        def fix2(fix3): pass
-
-        @pytest.fixture
-        def fix3(): pass
-
-        @pytest.mark.parametrize('fix2', ['2'])
-        def test_it(request, fix1):
-            assert request.node.fixturenames == ["request", "fix1", "fix2"]
-            assert request.fixturenames == ["request", "fix1", "fix2"]
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-def test_overridden_fixture_depends_on_parametrized(pytester: Pytester) -> None:
-    """#11075"""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture(params=["foo"])
-        def fixture_foo(request):
-            yield request.param
-
-        @pytest.fixture
-        def fixture_bar(fixture_foo):
-            yield fixture_foo
-
-        class TestFoobar:
-            @pytest.fixture
-            def fixture_bar(self, fixture_bar):
-                yield fixture_bar
-
-            def test_foobar(self, fixture_bar):
-                assert fixture_bar == "foo"
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-@pytest.mark.filterwarnings("default:cannot discover fixture *:pytest.PytestWarning")
-def test_custom_decorated_fixture_warning(pytester: Pytester) -> None:
-    """Fixtures wrapped by custom decorators using functools.wraps warn."""
-    pytester.makepyfile(
-        """
-        import pytest
-        import functools
-
-        def custom_deco(func):
-            @functools.wraps(func)
-            def wrapper(*args, **kwargs):
-                return func(*args, **kwargs)
-            return wrapper
-
-        class TestClass:
-            @custom_deco
-            @pytest.fixture
-            def my_fixture(self):
-                return "fixture_value"
-
-            def test_fixture_usage(self, my_fixture):
-                assert my_fixture == "fixture_value"
-        """
-    )
-    result = pytester.runpytest_inprocess(
-        "-v", "-rw", "-W", "default::pytest.PytestWarning"
-    )
-
-    result.stdout.fnmatch_lines(
-        [
-            "*test_custom_decorated_fixture_warning.py:*: "
-            "PytestWarning: cannot discover fixture 'my_fixture' "
-            "due to being wrapped in decorators*"
-        ]
-    )
-
-    result.stdout.fnmatch_lines(["*fixture 'my_fixture' not found*"])
-    result.assert_outcomes(errors=1)
-
-
-@pytest.mark.filterwarnings("default:cannot discover fixture *:pytest.PytestWarning")
-def test_custom_decorated_fixture_above_classmethod_warning(
-    pytester: Pytester,
-) -> None:
-    """Warn when wraps hides a fixture that itself wraps @classmethod.
-
-    The fixture definition stores the classmethod descriptor; warning emission
-    peels it to reach the underlying function for warn_explicit_for.
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-        import functools
-
-        def custom_deco(func):
-            @functools.wraps(func)
-            def wrapper(*args, **kwargs):
-                return func(*args, **kwargs)
-            return wrapper
-
-        class TestClass:
-            @custom_deco
-            @pytest.fixture(scope="class")
-            @classmethod
-            def my_fixture(cls):
-                return "fixture_value"
-
-            def test_fixture_usage(self, my_fixture):
-                assert my_fixture == "fixture_value"
-        """
-    )
-    result = pytester.runpytest_inprocess(
-        "-v", "-rw", "-W", "default::pytest.PytestWarning"
-    )
-
-    result.stdout.fnmatch_lines(
-        [
-            "*PytestWarning: cannot discover fixture 'my_fixture' "
-            "due to being wrapped in decorators*"
-        ]
-    )
-    result.stdout.fnmatch_lines(["*fixture 'my_fixture' not found*"])
-    result.assert_outcomes(errors=1)
-
-
-@pytest.mark.filterwarnings("default:cannot discover fixture *:pytest.PytestWarning")
-def test_classmethod_above_fixture_warning(pytester: Pytester) -> None:
-    """@classmethod above @pytest.fixture hides the fixture (#13507)."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        class TestFixture:
-            @classmethod
-            @pytest.fixture(scope="class")
-            def fixt(cls):
-                return 1
-
-            def test_fixt(self, fixt):
-                assert fixt == 1
-        """
-    )
-    result = pytester.runpytest_inprocess(
-        "-v", "-rw", "-W", "default::pytest.PytestWarning"
-    )
-
-    result.stdout.fnmatch_lines(
-        [
-            "*test_classmethod_above_fixture_warning.py:*: "
-            "PytestWarning: cannot discover fixture 'fixt' because it is "
-            "wrapped by @classmethod; place @pytest.fixture above @classmethod*"
-        ]
-    )
-    result.stdout.fnmatch_lines(["*fixture 'fixt' not found*"])
-    result.assert_outcomes(errors=1)
-
-
-@pytest.mark.filterwarnings(
-    "default:fixture * is wrapped by @staticmethod*:pytest.PytestWarning"
-)
-def test_staticmethod_above_fixture_warning(pytester: Pytester) -> None:
-    """@staticmethod above @pytest.fixture always warns.
-
-    Unlike ``classmethod``, discovery still finds the fixture via
-    ``staticmethod.__get__``, so the test can pass; a leading ``self``/``cls``
-    already fails as a missing fixture without special-casing here.
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        class TestFixture:
-            @staticmethod
-            @pytest.fixture
-            def fixt():
-                return 1
-
-            def test_fixt(self, fixt):
-                assert fixt == 1
-        """
-    )
-    result = pytester.runpytest_inprocess(
-        "-v", "-rw", "-W", "default::pytest.PytestWarning"
-    )
-
-    result.stdout.fnmatch_lines(
-        [
-            "*test_staticmethod_above_fixture_warning.py:*: "
-            "PytestWarning: fixture 'fixt' is wrapped by @staticmethod above "
-            "@pytest.fixture; place @pytest.fixture above @staticmethod*"
-        ]
-    )
-    result.assert_outcomes(passed=1)
-
-
-def test_fixture_above_classmethod_still_works(pytester: Pytester) -> None:
-    """Documented order @pytest.fixture above @classmethod remains discoverable."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        class TestFixture:
-            @pytest.fixture(scope="class")
-            @classmethod
-            def fixt(cls):
-                return 1
-
-            def test_fixt(self, fixt):
-                assert fixt == 1
-        """
-    )
-    result = pytester.runpytest("-v")
-    result.assert_outcomes(passed=1)
-
-
-def test_fixture_above_staticmethod_still_works(pytester: Pytester) -> None:
-    """@pytest.fixture above @staticmethod remains discoverable without warning."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        class TestFixture:
-            @pytest.fixture
-            @staticmethod
-            def fixt():
-                return 1
-
-            def test_fixt(self, fixt):
-                assert fixt == 1
-        """
-    )
-    result = pytester.runpytest("-W", "error::pytest.PytestWarning", "-v")
-    result.assert_outcomes(passed=1)
-
-
-@pytest.mark.filterwarnings("default:cannot discover fixture *:pytest.PytestWarning")
-def test_classmethod_above_fixture_warning_inherited(pytester: Pytester) -> None:
-    """MRO ``__dict__`` lookup finds @classmethod wrappers on a base class."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        class Base:
-            @classmethod
-            @pytest.fixture(scope="class")
-            def fixt(cls):
-                return 1
-
-        class TestFixture(Base):
-            def test_fixt(self, fixt):
-                assert fixt == 1
-        """
-    )
-    result = pytester.runpytest_inprocess(
-        "-v", "-rw", "-W", "default::pytest.PytestWarning"
-    )
-
-    result.stdout.fnmatch_lines(
-        [
-            "*PytestWarning: cannot discover fixture 'fixt' because it is "
-            "wrapped by @classmethod; place @pytest.fixture above @classmethod*"
-        ]
-    )
-    result.stdout.fnmatch_lines(["*fixture 'fixt' not found*"])
-    result.assert_outcomes(errors=1)

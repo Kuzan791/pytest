@@ -1,28 +1,24 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import os
 import sys
 import textwrap
 from typing import Any
+from typing import Dict
 
 import _pytest._code
+import pytest
 from _pytest.config import ExitCode
-from _pytest.config.exceptions import UsageError
 from _pytest.main import Session
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.nodes import Collector
 from _pytest.pytester import Pytester
 from _pytest.python import Class
 from _pytest.python import Function
-import pytest
 
 
 class TestModule:
     def test_failing_import(self, pytester: Pytester) -> None:
         modcol = pytester.getmodulecol("import alksdjalskdjalkjals")
-        with pytest.raises(Collector.CollectError):
-            modcol.collect()
+        pytest.raises(Collector.CollectError, modcol.collect)
 
     def test_import_duplicate(self, pytester: Pytester) -> None:
         a = pytester.mkdir("a")
@@ -39,9 +35,9 @@ class TestModule:
             [
                 "*import*mismatch*",
                 "*imported*test_whatever*",
-                f"*{p1}*",
+                "*%s*" % p1,
                 "*not the same*",
-                f"*{p2}*",
+                "*%s*" % p2,
                 "*HINT*",
             ]
         )
@@ -57,13 +53,14 @@ class TestModule:
         monkeypatch.syspath_prepend(str(root1))
         p.write_text(
             textwrap.dedent(
-                f"""\
+                """\
                 import x456
                 def test():
-                    assert x456.__file__.startswith({str(root2)!r})
-                """
-            ),
-            encoding="utf-8",
+                    assert x456.__file__.startswith({!r})
+                """.format(
+                    str(root2)
+                )
+            )
         )
         with monkeypatch.context() as mp:
             mp.chdir(root2)
@@ -74,15 +71,12 @@ class TestModule:
 
     def test_syntax_error_in_module(self, pytester: Pytester) -> None:
         modcol = pytester.getmodulecol("this is a syntax error")
-        with pytest.raises(modcol.CollectError):
-            modcol.collect()
-        with pytest.raises(modcol.CollectError):
-            modcol.collect()
+        pytest.raises(modcol.CollectError, modcol.collect)
+        pytest.raises(modcol.CollectError, modcol.collect)
 
     def test_module_considers_pluginmanager_at_import(self, pytester: Pytester) -> None:
         modcol = pytester.getmodulecol("pytest_plugins='xasdlkj',")
-        with pytest.raises(UsageError):
-            modcol.obj()
+        pytest.raises(ImportError, lambda: modcol.obj)
 
     def test_invalid_test_module_name(self, pytester: Pytester) -> None:
         a = pytester.mkdir("a")
@@ -267,94 +261,6 @@ class TestClass:
         )
         result = pytester.runpytest()
         assert result.ret == ExitCode.NO_TESTS_COLLECTED
-
-    def test_does_not_discover_properties(self, pytester: Pytester) -> None:
-        """Regression test for #12446."""
-        pytester.makepyfile(
-            """\
-            class TestCase:
-                @property
-                def oops(self):
-                    raise SystemExit('do not call me!')
-            """
-        )
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.NO_TESTS_COLLECTED
-
-    def test_does_not_discover_instance_descriptors(self, pytester: Pytester) -> None:
-        """Regression test for #12446."""
-        pytester.makepyfile(
-            """\
-            # not `@property`, but it acts like one
-            # this should cover the case of things like `@cached_property` / etc.
-            class MyProperty:
-                def __init__(self, func):
-                    self._func = func
-                def __get__(self, inst, owner):
-                    if inst is None:
-                        return self
-                    else:
-                        return self._func.__get__(inst, owner)()
-
-            class TestCase:
-                @MyProperty
-                def oops(self):
-                    raise SystemExit('do not call me!')
-            """
-        )
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.NO_TESTS_COLLECTED
-
-    def test_does_not_eval_properties_when_collecting_tests(
-        self, pytester: Pytester
-    ) -> None:
-        """Regression test for #2568.
-
-        Properties on a test class must only be evaluated when a test accesses
-        them, not during collection or fixture parsing.
-        """
-        pytester.makepyfile(
-            """\
-            calls = []
-
-            class TestCase:
-                @property
-                def prop(self):
-                    calls.append(1)
-                    return len(calls)
-
-                def test_prop(self):
-                    assert self.prop == 1
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1)
-
-    def test_abstract_class_is_not_collected(self, pytester: Pytester) -> None:
-        """Regression test for #12275 (non-unittest version)."""
-        pytester.makepyfile(
-            """
-            import abc
-
-            class TestBase(abc.ABC):
-                @abc.abstractmethod
-                def abstract1(self): pass
-
-                @abc.abstractmethod
-                def abstract2(self): pass
-
-                def test_it(self): pass
-
-            class TestPartial(TestBase):
-                def abstract1(self): pass
-
-            class TestConcrete(TestPartial):
-                def abstract2(self): pass
-            """
-        )
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.OK
-        result.assert_outcomes(passed=1)
 
 
 class TestFunction:
@@ -553,42 +459,6 @@ class TestFunction:
         )
         rec = pytester.inline_run()
         rec.assertoutcome(passed=1)
-
-    def test_parametrize_overrides_parametrized_fixture_with_unrelated_indirect(
-        self, pytester: Pytester
-    ) -> None:
-        """Test parametrization when parameter overrides existing parametrized fixture with same name,
-        and there is an unrelated indirect param.
-
-        Regression test for #13974.
-        """
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.fixture(params=["a", "b"])
-            def target(request):
-                return request.param
-
-            @pytest.fixture
-            def val(request):
-                return int(request.param)
-
-            @pytest.mark.parametrize(
-                ["val", "target"],
-                [
-                    ("1", 1),
-                    ("2", 2),
-                ],
-                indirect=["val"],
-            )
-            def test(val, target):
-                assert val == target
-            """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-        result.assert_outcomes(passed=2)
 
     def test_parametrize_overrides_indirect_dependency_fixture(
         self, pytester: Pytester
@@ -905,13 +775,13 @@ class TestSorting:
         pytester.makepyfile(
             """\
             class Test1:
-                def test_foo(self): pass
-                def test_bar(self): pass
+                def test_foo(): pass
+                def test_bar(): pass
             class Test2:
-                def test_foo(self): pass
+                def test_foo(): pass
                 test_bar = Test1.test_bar
             class Test3(Test2):
-                def test_baz(self): pass
+                def test_baz(): pass
             """
         )
         result = pytester.runpytest("--collect-only")
@@ -956,14 +826,13 @@ class TestConftestCustomization:
             textwrap.dedent(
                 """\
                 import pytest
-                @pytest.hookimpl(wrapper=True)
+                @pytest.hookimpl(hookwrapper=True)
                 def pytest_pycollect_makemodule():
-                    mod = yield
+                    outcome = yield
+                    mod = outcome.get_result()
                     mod.obj.hello = "world"
-                    return mod
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         b.joinpath("test_module.py").write_text(
             textwrap.dedent(
@@ -971,8 +840,7 @@ class TestConftestCustomization:
                 def test_hello():
                     assert hello == "world"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=1)
@@ -984,16 +852,16 @@ class TestConftestCustomization:
             textwrap.dedent(
                 """\
                 import pytest
-                @pytest.hookimpl(wrapper=True)
+                @pytest.hookimpl(hookwrapper=True)
                 def pytest_pycollect_makeitem():
-                    result = yield
-                    if result:
-                        for func in result:
-                            func._some123 = "world"
-                    return result
+                    outcome = yield
+                    if outcome.excinfo is None:
+                        result = outcome.get_result()
+                        if result:
+                            for func in result:
+                                func._some123 = "world"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         b.joinpath("test_module.py").write_text(
             textwrap.dedent(
@@ -1006,8 +874,7 @@ class TestConftestCustomization:
                 def test_hello(obj):
                     assert obj == "world"
                 """
-            ),
-            encoding="utf-8",
+            )
         )
         reprec = pytester.inline_run()
         reprec.assertoutcome(passed=1)
@@ -1030,29 +897,25 @@ class TestConftestCustomization:
     def test_issue2369_collect_module_fileext(self, pytester: Pytester) -> None:
         """Ensure we can collect files with weird file extensions as Python
         modules (#2369)"""
-        # Implement a little meta path finder to import files containing
+        # We'll implement a little finder and loader to import files containing
         # Python source code whose file extension is ".narf".
         pytester.makeconftest(
             """
-            import sys
-            import os.path
-            from importlib.util import spec_from_loader
-            from importlib.machinery import SourceFileLoader
+            import sys, os, imp
             from _pytest.python import Module
 
-            class MetaPathFinder:
-                def find_spec(self, fullname, path, target=None):
-                    if os.path.exists(fullname + ".narf"):
-                        return spec_from_loader(
-                            fullname,
-                            SourceFileLoader(fullname, fullname + ".narf"),
-                        )
-            sys.meta_path.append(MetaPathFinder())
+            class Loader(object):
+                def load_module(self, name):
+                    return imp.load_source(name, name + ".narf")
+            class Finder(object):
+                def find_module(self, name, path=None):
+                    if os.path.exists(name + ".narf"):
+                        return Loader()
+            sys.meta_path.append(Finder())
 
             def pytest_collect_file(file_path, parent):
                 if file_path.suffix == ".narf":
-                    return Module.from_parent(path=file_path, parent=parent)
-            """
+                    return Module.from_parent(path=file_path, parent=parent)"""
         )
         pytester.makefile(
             ".narf",
@@ -1107,8 +970,7 @@ def test_setup_only_available_in_subdir(pytester: Pytester) -> None:
             def pytest_runtest_teardown(item):
                 assert item.path.stem == "test_in_sub1"
             """
-        ),
-        encoding="utf-8",
+        )
     )
     sub2.joinpath("conftest.py").write_text(
         textwrap.dedent(
@@ -1121,11 +983,10 @@ def test_setup_only_available_in_subdir(pytester: Pytester) -> None:
             def pytest_runtest_teardown(item):
                 assert item.path.stem == "test_in_sub2"
             """
-        ),
-        encoding="utf-8",
+        )
     )
-    sub1.joinpath("test_in_sub1.py").write_text("def test_1(): pass", encoding="utf-8")
-    sub2.joinpath("test_in_sub2.py").write_text("def test_2(): pass", encoding="utf-8")
+    sub1.joinpath("test_in_sub1.py").write_text("def test_1(): pass")
+    sub2.joinpath("test_in_sub2.py").write_text("def test_2(): pass")
     result = pytester.runpytest("-v", "-s")
     result.assert_outcomes(passed=2)
 
@@ -1141,11 +1002,10 @@ class TestTracebackCutting:
     def test_skip_simple(self):
         with pytest.raises(pytest.skip.Exception) as excinfo:
             pytest.skip("xxx")
-        if sys.version_info >= (3, 11):
-            assert excinfo.traceback[-1].frame.code.raw.co_qualname == "_Skip.__call__"
-        assert excinfo.traceback[-1].ishidden(excinfo)
+        assert excinfo.traceback[-1].frame.code.name == "skip"
+        assert excinfo.traceback[-1].ishidden()
         assert excinfo.traceback[-2].frame.code.name == "test_skip_simple"
-        assert not excinfo.traceback[-2].ishidden(excinfo)
+        assert not excinfo.traceback[-2].ishidden()
 
     def test_traceback_argsetup(self, pytester: Pytester) -> None:
         pytester.makeconftest(
@@ -1234,7 +1094,7 @@ class TestTracebackCutting:
 
         tb = None
         try:
-            ns: dict[str, Any] = {}
+            ns: Dict[str, Any] = {}
             exec("def foo(): raise ValueError", ns)
             ns["foo"]()
         except ValueError:
@@ -1339,10 +1199,10 @@ class TestReportInfo:
         )
         classcol = pytester.collect_by_name(modcol, "TestClass")
         assert isinstance(classcol, Class)
-        _path, _lineno, _msg = classcol.reportinfo()
-        func = next(iter(classcol.collect()))
+        path, lineno, msg = classcol.reportinfo()
+        func = list(classcol.collect())[0]
         assert isinstance(func, Function)
-        _path, _lineno, _msg = func.reportinfo()
+        path, lineno, msg = func.reportinfo()
 
 
 def test_customized_python_discovery(pytester: Pytester) -> None:
@@ -1514,8 +1374,7 @@ def test_skip_duplicates_by_default(pytester: Pytester) -> None:
             def test_real():
                 pass
             """
-        ),
-        encoding="utf-8",
+        )
     )
     result = pytester.runpytest(str(a), str(a))
     result.stdout.fnmatch_lines(["*collected 1 item*"])
@@ -1535,8 +1394,7 @@ def test_keep_duplicates(pytester: Pytester) -> None:
             def test_real():
                 pass
             """
-        ),
-        encoding="utf-8",
+        )
     )
     result = pytester.runpytest("--keep-duplicates", str(a), str(a))
     result.stdout.fnmatch_lines(["*collected 2 item*"])
@@ -1549,15 +1407,10 @@ def test_package_collection_infinite_recursion(pytester: Pytester) -> None:
 
 
 def test_package_collection_init_given_as_argument(pytester: Pytester) -> None:
-    """Regression test for #3749, #8976, #9263, #9313.
-
-    Specifying an __init__.py file directly should collect only the __init__.py
-    Module, not the entire package.
-    """
+    """Regression test for #3749"""
     p = pytester.copy_example("collect/package_init_given_as_arg")
-    items, _hookrecorder = pytester.inline_genitems(p / "pkg" / "__init__.py")
-    assert len(items) == 1
-    assert items[0].name == "test_init"
+    result = pytester.runpytest(p / "pkg" / "__init__.py")
+    result.stdout.fnmatch_lines(["*1 passed*"])
 
 
 def test_package_with_modules(pytester: Pytester) -> None:
@@ -1586,12 +1439,8 @@ def test_package_with_modules(pytester: Pytester) -> None:
     sub2_test = sub2.joinpath("test")
     sub2_test.mkdir(parents=True)
 
-    sub1_test.joinpath("test_in_sub1.py").write_text(
-        "def test_1(): pass", encoding="utf-8"
-    )
-    sub2_test.joinpath("test_in_sub2.py").write_text(
-        "def test_2(): pass", encoding="utf-8"
-    )
+    sub1_test.joinpath("test_in_sub1.py").write_text("def test_1(): pass")
+    sub2_test.joinpath("test_in_sub2.py").write_text("def test_2(): pass")
 
     # Execute from .
     result = pytester.runpytest("-v", "-s")
@@ -1635,117 +1484,10 @@ def test_package_ordering(pytester: Pytester) -> None:
     sub2_test = sub2.joinpath("test")
     sub2_test.mkdir(parents=True)
 
-    root.joinpath("Test_root.py").write_text("def test_1(): pass", encoding="utf-8")
-    sub1.joinpath("Test_sub1.py").write_text("def test_2(): pass", encoding="utf-8")
-    sub2_test.joinpath("test_sub2.py").write_text(
-        "def test_3(): pass", encoding="utf-8"
-    )
+    root.joinpath("Test_root.py").write_text("def test_1(): pass")
+    sub1.joinpath("Test_sub1.py").write_text("def test_2(): pass")
+    sub2_test.joinpath("test_sub2.py").write_text("def test_3(): pass")
 
     # Execute from .
     result = pytester.runpytest("-v", "-s")
     result.assert_outcomes(passed=3)
-
-
-def test_collection_hierarchy(pytester: Pytester) -> None:
-    """A general test checking that a filesystem hierarchy is collected as
-    expected in various scenarios.
-
-    top/
-    ├── aaa
-    │   ├── pkg
-    │   │   ├── __init__.py
-    │   │   └── test_pkg.py
-    │   └── test_aaa.py
-    ├── test_a.py
-    ├── test_b
-    │   ├── __init__.py
-    │   └── test_b.py
-    ├── test_c.py
-    └── zzz
-        ├── dir
-        │   └── test_dir.py
-        ├── __init__.py
-        └── test_zzz.py
-    """
-    pytester.makepyfile(
-        **{
-            "top/aaa/test_aaa.py": "def test_it(): pass",
-            "top/aaa/pkg/__init__.py": "",
-            "top/aaa/pkg/test_pkg.py": "def test_it(): pass",
-            "top/test_a.py": "def test_it(): pass",
-            "top/test_b/__init__.py": "",
-            "top/test_b/test_b.py": "def test_it(): pass",
-            "top/test_c.py": "def test_it(): pass",
-            "top/zzz/__init__.py": "",
-            "top/zzz/test_zzz.py": "def test_it(): pass",
-            "top/zzz/dir/test_dir.py": "def test_it(): pass",
-        }
-    )
-
-    full = [
-        "<Dir test_collection_hierarchy*>",
-        "  <Dir top>",
-        "    <Dir aaa>",
-        "      <Package pkg>",
-        "        <Module test_pkg.py>",
-        "          <Function test_it>",
-        "      <Module test_aaa.py>",
-        "        <Function test_it>",
-        "    <Module test_a.py>",
-        "      <Function test_it>",
-        "    <Package test_b>",
-        "      <Module test_b.py>",
-        "        <Function test_it>",
-        "    <Module test_c.py>",
-        "      <Function test_it>",
-        "    <Package zzz>",
-        "      <Dir dir>",
-        "        <Module test_dir.py>",
-        "          <Function test_it>",
-        "      <Module test_zzz.py>",
-        "        <Function test_it>",
-    ]
-    result = pytester.runpytest("--collect-only")
-    result.stdout.fnmatch_lines(full, consecutive=True)
-    result = pytester.runpytest("top", "--collect-only")
-    result.stdout.fnmatch_lines(full, consecutive=True)
-    result = pytester.runpytest("top", "top", "--collect-only")
-    result.stdout.fnmatch_lines(full, consecutive=True)
-
-    result = pytester.runpytest(
-        "top/aaa", "top/aaa/pkg", "--collect-only", "--keep-duplicates"
-    )
-    result.stdout.fnmatch_lines(
-        [
-            "<Dir test_collection_hierarchy*>",
-            "  <Dir top>",
-            "    <Dir aaa>",
-            "      <Package pkg>",
-            "        <Module test_pkg.py>",
-            "          <Function test_it>",
-            "      <Module test_aaa.py>",
-            "        <Function test_it>",
-            "      <Package pkg>",
-            "        <Module test_pkg.py>",
-            "          <Function test_it>",
-        ],
-        consecutive=True,
-    )
-
-    result = pytester.runpytest(
-        "top/aaa/pkg", "top/aaa", "--collect-only", "--keep-duplicates"
-    )
-    result.stdout.fnmatch_lines(
-        [
-            "<Dir test_collection_hierarchy*>",
-            "  <Dir top>",
-            "    <Dir aaa>",
-            "      <Package pkg>",
-            "        <Module test_pkg.py>",
-            "          <Function test_it>",
-            "          <Function test_it>",
-            "      <Module test_aaa.py>",
-            "        <Function test_it>",
-        ],
-        consecutive=True,
-    )

@@ -25,7 +25,7 @@ Thanks to all who contributed to this release, among them:
 * Andras Tim
 * Bruno Oliveira
 * Daniel Hahler
-* Freya Bruhin
+* Florian Bruhin
 * Floris Bruynooghe
 * John Still
 * Jordan Moldow

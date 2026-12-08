@@ -28,7 +28,7 @@ Running pytest now produces this output:
 
     $ pytest test_show_warnings.py
     =========================== test session starts ============================
-    platform linux -- Python 3.x.y, pytest-9.x.y, pluggy-1.x.y
+    platform linux -- Python 3.x.y, pytest-7.x.y, pluggy-1.x.y
     rootdir: /home/sweet/project
     collected 1 item
 
@@ -41,8 +41,6 @@ Running pytest now produces this output:
 
     -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
     ======================= 1 passed, 1 warning in 0.12s =======================
-
-.. _`controlling-warnings`:
 
 Controlling warnings
 --------------------
@@ -66,7 +64,6 @@ as an error:
 
         def test_one():
     >       assert api_v1() == 1
-                   ^^^^^^^^
 
     test_show_warnings.py:10:
     _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
@@ -80,48 +77,34 @@ as an error:
     FAILED test_show_warnings.py::test_one - UserWarning: api v1, should use ...
     1 failed in 0.12s
 
-The same option can be set in the configuration file using the
-:confval:`filterwarnings` configuration option. For example, the configuration below will ignore all
+The same option can be set in the ``pytest.ini`` or ``pyproject.toml`` file using the
+``filterwarnings`` ini option. For example, the configuration below will ignore all
 user warnings and specific deprecation warnings matching a regex, but will transform
 all other warnings into errors.
 
-.. tab:: toml
+.. code-block:: ini
 
-    .. code-block:: toml
+    # pytest.ini
+    [pytest]
+    filterwarnings =
+        error
+        ignore::UserWarning
+        ignore:function ham\(\) is deprecated:DeprecationWarning
 
-        [pytest]
-        filterwarnings = [
-            'error',
-            'ignore::UserWarning',
-            # Note the use of single quote below to denote "raw" strings in TOML.
-            'ignore:function ham\(\) is deprecated:DeprecationWarning',
-        ]
+.. code-block:: toml
 
-.. tab:: ini
-
-    .. code-block:: ini
-
-        [pytest]
-        filterwarnings =
-            error
-            ignore::UserWarning
-            ignore:function ham\(\) is deprecated:DeprecationWarning
+    # pyproject.toml
+    [tool.pytest.ini_options]
+    filterwarnings = [
+        "error",
+        "ignore::UserWarning",
+        # note the use of single quote below to denote "raw" strings in TOML
+        'ignore:function ham\(\) is deprecated:DeprecationWarning',
+    ]
 
 
 When a warning matches more than one option in the list, the action for the last matching option
 is performed.
-
-
-.. note::
-
-    The ``-W`` flag and the :confval:`filterwarnings` configuration option use warning filters that are
-    similar in structure, but each configuration option interprets its filter
-    differently. For example, *message* in ``filterwarnings`` is a string containing a
-    regular expression that the start of the warning message must match,
-    case-insensitively, while *message* in ``-W`` is a literal string that the start of
-    the warning message must contain (case-insensitively), ignoring any whitespace at
-    the start or end of message. Consult the `warning filter`_ documentation for more
-    details.
 
 
 .. _`filterwarnings`:
@@ -131,7 +114,7 @@ is performed.
 
 
 
-You can use the :ref:`@pytest.mark.filterwarnings <pytest.mark.filterwarnings ref>` mark to add warning filters to specific test items,
+You can use the ``@pytest.mark.filterwarnings`` to add warning filters to specific test items,
 allowing you to have finer control of which warnings should be captured at test, class or
 even module level:
 
@@ -150,43 +133,10 @@ even module level:
         assert api_v1() == 1
 
 
-You can specify multiple filters with separate decorators:
-
-.. code-block:: python
-
-    # Ignore "api v1" warnings, but fail on all other warnings
-    @pytest.mark.filterwarnings("ignore:api v1")
-    @pytest.mark.filterwarnings("error")
-    def test_one():
-        assert api_v1() == 1
-
-You can also pass multiple filters to a single mark by providing multiple arguments:
-
-.. code-block:: python
-
-    # Later arguments take precedence, matching warnings.filterwarnings behavior.
-    @pytest.mark.filterwarnings("error", "ignore:api v1")
-    def test_one():
-        assert api_v1() == 1
-
-.. important::
-
-    Regarding decorator order and filter precedence:
-    it's important to remember that decorators are evaluated in reverse order,
-    so you have to list the warning filters in the reverse order
-    compared to traditional :py:func:`warnings.filterwarnings` and :option:`-W option <python:-W>` usage.
-    This means in practice that filters from earlier :ref:`@pytest.mark.filterwarnings <pytest.mark.filterwarnings ref>` decorators
-    take precedence over filters from later decorators, as illustrated in the example above.
-
-Across levels, the closest mark takes precedence: a mark from :ref:`parametrization <pytest.mark.parametrize ref>`
-over one on the test function, the function over its class, a class over its base classes,
-and a class over the module.
-
-
 Filters applied using a mark take precedence over filters passed on the command line or configured
-by the :confval:`filterwarnings` configuration option.
+by the ``filterwarnings`` ini option.
 
-You may apply a filter to all tests of a class by using the :ref:`filterwarnings <pytest.mark.filterwarnings ref>` mark as a class
+You may apply a filter to all tests of a class by using the ``filterwarnings`` mark as a class
 decorator or to all tests in a module by setting the :globalvar:`pytestmark` variable:
 
 .. code-block:: python
@@ -195,85 +145,29 @@ decorator or to all tests in a module by setting the :globalvar:`pytestmark` var
     pytestmark = pytest.mark.filterwarnings("error")
 
 
-.. note::
-
-    If you want to apply multiple filters
-    (by assigning a list of :ref:`filterwarnings <pytest.mark.filterwarnings ref>` mark to :globalvar:`pytestmark`),
-    you must use the traditional :py:func:`warnings.filterwarnings` ordering approach (later filters take precedence),
-    which is the reverse of the decorator approach mentioned above.
-
 
 *Credits go to Florian Schulze for the reference implementation in the* `pytest-warnings`_
 *plugin.*
 
 .. _`pytest-warnings`: https://github.com/fschulze/pytest-warnings
 
-Setting a maximum number of warnings
--------------------------------------
-
-.. versionadded:: 9.1
-
-You can use the :option:`--max-warnings` command-line option to fail the test run
-if the total number of warnings exceeds a given threshold:
-
-.. code-block:: bash
-
-    pytest --max-warnings=10
-
-If all tests pass but the number of warnings exceeds the threshold, pytest will exit with code ``6``
-(:class:`~pytest.ExitCode` ``MAX_WARNINGS_ERROR``). This is useful for gradually
-ratcheting down warnings in a codebase.
-
-Note that :confval:`filtered warnings <filterwarnings>` do not count toward this maximum total.
-
-The threshold can also be set in the configuration file using :confval:`max_warnings`:
-
-.. tab:: toml
-
-    .. code-block:: toml
-
-        [pytest]
-        max_warnings = 10
-
-.. tab:: ini
-
-    .. code-block:: ini
-
-        [pytest]
-        max_warnings = 10
-
-.. note::
-
-    If tests fail, the exit code will be ``1`` (:class:`~pytest.ExitCode` ``TESTS_FAILED``)
-    regardless of the warning count. ``MAX_WARNINGS_ERROR`` is only reported when all tests pass
-    but the warning threshold is exceeded.
-
 Disabling warnings summary
 --------------------------
 
-Although not recommended, you can use the :option:`--disable-warnings` command-line option to suppress the
+Although not recommended, you can use the ``--disable-warnings`` command-line option to suppress the
 warning summary entirely from the test run output.
 
 Disabling warning capture entirely
 ----------------------------------
 
-This plugin is enabled by default but can be disabled entirely in your configuration file with:
-
-.. tab:: toml
-
-    .. code-block:: toml
-
-        [pytest]
-        addopts = ["-p", "no:warnings"]
-
-.. tab:: ini
+This plugin is enabled by default but can be disabled entirely in your ``pytest.ini`` file with:
 
     .. code-block:: ini
 
         [pytest]
         addopts = -p no:warnings
 
-Or passing ``-p no:warnings`` in the command-line. This might be useful if your test suite handles warnings
+Or passing ``-p no:warnings`` in the command-line. This might be useful if your test suites handles warnings
 using an external system.
 
 
@@ -282,43 +176,26 @@ using an external system.
 DeprecationWarning and PendingDeprecationWarning
 ------------------------------------------------
 
+
 By default pytest will display ``DeprecationWarning`` and ``PendingDeprecationWarning`` warnings from
 user code and third-party libraries, as recommended by :pep:`565`.
 This helps users keep their code modern and avoid breakages when deprecated warnings are effectively removed.
 
-However, in the specific case where users capture any type of warnings in their test, either with
-:func:`pytest.warns`, :func:`pytest.deprecated_call` or using the :fixture:`recwarn` fixture,
-no warning will be displayed at all.
-
 Sometimes it is useful to hide some specific deprecation warnings that happen in code that you have no control over
-(such as third-party libraries), in which case you might use the warning filters options (configuration or marks) to ignore
+(such as third-party libraries), in which case you might use the warning filters options (ini or marks) to ignore
 those warnings.
 
 For example:
 
-.. tab:: toml
+.. code-block:: ini
 
-    .. code-block:: toml
-
-        [pytest]
-        filterwarnings = [
-            'ignore:.*U.*mode is deprecated:DeprecationWarning',
-        ]
-
-.. tab:: ini
-
-    .. code-block:: ini
-
-        [pytest]
-        filterwarnings =
-            ignore:.*U.*mode is deprecated:DeprecationWarning
+    [pytest]
+    filterwarnings =
+        ignore:.*U.*mode is deprecated:DeprecationWarning
 
 
 This will ignore all warnings of type ``DeprecationWarning`` where the start of the message matches
 the regular expression ``".*U.*mode is deprecated"``.
-
-See :ref:`@pytest.mark.filterwarnings <filterwarnings>` and
-:ref:`Controlling warnings <controlling-warnings>` for more examples.
 
 .. note::
 
@@ -326,7 +203,7 @@ See :ref:`@pytest.mark.filterwarnings <filterwarnings>` and
     the :envvar:`python:PYTHONWARNINGS` environment variable or the
     ``-W`` command-line option, pytest will not configure any filters by default.
 
-    Also pytest doesn't follow :pep:`565` suggestion of resetting all warning filters because
+    Also pytest doesn't follow :pep:`506` suggestion of resetting all warning filters because
     it might break test suites that configure warning filters themselves
     by calling :func:`warnings.simplefilter` (see :issue:`2430` for an example of that).
 
@@ -339,8 +216,8 @@ Ensuring code triggers a deprecation warning
 --------------------------------------------
 
 You can also use :func:`pytest.deprecated_call` for checking
-that a certain function call triggers a ``DeprecationWarning``, ``PendingDeprecationWarning`` or
-``FutureWarning``:
+that a certain function call triggers a ``DeprecationWarning`` or
+``PendingDeprecationWarning``:
 
 .. code-block:: python
 
@@ -368,10 +245,10 @@ when called with a ``17`` argument.
 Asserting warnings with the warns function
 ------------------------------------------
 
+
+
 You can check that code raises a particular warning using :func:`pytest.warns`,
-which works in a similar manner to :ref:`raises <assertraises>` (except that
-:ref:`raises <assertraises>` does not capture all exceptions, only the
-``expected_exception``):
+which works in a similar manner to :ref:`raises <assertraises>`:
 
 .. code-block:: python
 
@@ -384,36 +261,27 @@ which works in a similar manner to :ref:`raises <assertraises>` (except that
         with pytest.warns(UserWarning):
             warnings.warn("my warning", UserWarning)
 
-The test will fail if the warning in question is not raised. Use the keyword
-argument ``match`` to assert that the warning matches a text or regex.
-To match a literal string that may contain regular expression metacharacters like ``(`` or ``.``, the pattern can
-first be escaped with ``re.escape``.
+The test will fail if the warning in question is not raised. The keyword
+argument ``match`` to assert that the exception matches a text or regex::
 
-Some examples:
-
-.. code-block:: pycon
-
-
-    >>> with warns(UserWarning, match="must be 0 or None"):
+    >>> with warns(UserWarning, match='must be 0 or None'):
     ...     warnings.warn("value must be 0 or None", UserWarning)
-    ...
 
-    >>> with warns(UserWarning, match=r"must be \d+$"):
+    >>> with warns(UserWarning, match=r'must be \d+$'):
     ...     warnings.warn("value must be 42", UserWarning)
-    ...
 
-    >>> with warns(UserWarning, match=r"must be \d+$"):
+    >>> with warns(UserWarning, match=r'must be \d+$'):
     ...     warnings.warn("this is not here", UserWarning)
-    ...
     Traceback (most recent call last):
       ...
-    Failed: Regex pattern did not match any of the 1 warnings emitted.
-     Regex: ...
-     Emitted warnings: ...UserWarning...
+    Failed: DID NOT WARN. No warnings of type ...UserWarning... were emitted...
 
-    >>> with warns(UserWarning, match=re.escape("issue with foo() func")):
-    ...     warnings.warn("issue with foo() func")
-    ...
+You can also call :func:`pytest.warns` on a function or code string:
+
+.. code-block:: python
+
+    pytest.warns(expected_warning, func, *args, **kwargs)
+    pytest.warns(expected_warning, "func(*args, **kwargs)")
 
 The function also returns a list of all raised warnings (as
 ``warnings.WarningMessage`` objects), which you can query for
@@ -430,10 +298,11 @@ additional information:
     assert record[0].message.args[0] == "another warning"
 
 Alternatively, you can examine raised warnings in detail using the
-:fixture:`recwarn` fixture (see :ref:`below <recwarn>`).
+:ref:`recwarn <recwarn>` fixture (see below).
 
 
-The :fixture:`recwarn` fixture automatically resets the warnings filter at the end of the test, so no global state is leaked.
+The :ref:`recwarn <recwarn>` fixture automatically ensures to reset the warnings
+filter at the end of the test, so no global state is leaked.
 
 .. _`recording warnings`:
 
@@ -442,8 +311,8 @@ The :fixture:`recwarn` fixture automatically resets the warnings filter at the e
 Recording warnings
 ------------------
 
-You can record raised warnings either using the :func:`pytest.warns` context manager or with
-the :fixture:`recwarn` fixture.
+You can record raised warnings either using :func:`pytest.warns` or with
+the ``recwarn`` fixture.
 
 To record with :func:`pytest.warns` without asserting anything about the warnings,
 pass no arguments as the expected warning type and it will default to a generic Warning:
@@ -458,7 +327,7 @@ pass no arguments as the expected warning type and it will default to a generic 
     assert str(record[0].message) == "user"
     assert str(record[1].message) == "runtime"
 
-The :fixture:`recwarn` fixture will record warnings for the whole function:
+The ``recwarn`` fixture will record warnings for the whole function:
 
 .. code-block:: python
 
@@ -474,11 +343,14 @@ The :fixture:`recwarn` fixture will record warnings for the whole function:
         assert w.filename
         assert w.lineno
 
-Both the :fixture:`recwarn` fixture and the :func:`pytest.warns` context manager return the same interface for recorded
-warnings: a :class:`~_pytest.recwarn.WarningsRecorder` instance. To view the recorded warnings, you can
+Both ``recwarn`` and :func:`pytest.warns` return the same interface for recorded
+warnings: a WarningsRecorder instance. To view the recorded warnings, you can
 iterate over this instance, call ``len`` on it to get the number of recorded
 warnings, or index into it to get a particular recorded warning.
 
+.. currentmodule:: _pytest.warnings
+
+Full API: :class:`~_pytest.recwarn.WarningsRecorder`.
 
 .. _`warns use cases`:
 
@@ -487,32 +359,20 @@ Additional use cases of warnings in tests
 
 Here are some use cases involving warnings that often come up in tests, and suggestions on how to deal with them:
 
-- To ensure that **at least one** of the indicated warnings is issued, use:
+- To ensure that **at least one** warning is emitted, use:
 
 .. code-block:: python
 
-    def test_warning():
-        with pytest.warns((RuntimeWarning, UserWarning)):
-            ...
-
-- To ensure that **only** certain warnings are issued, use:
-
-.. code-block:: python
-
-    def test_warning(recwarn):
+    with pytest.warns():
         ...
-        assert len(recwarn) == 1
-        user_warning = recwarn.pop(UserWarning)
-        assert issubclass(user_warning.category, UserWarning)
 
 -  To ensure that **no** warnings are emitted, use:
 
 .. code-block:: python
 
-    def test_warning():
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            ...
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ...
 
 - To suppress warnings, use:
 

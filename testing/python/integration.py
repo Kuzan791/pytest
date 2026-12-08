@@ -1,11 +1,8 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
+import pytest
 from _pytest._code import getfslineno
 from _pytest.fixtures import getfixturemarker
 from _pytest.pytester import Pytester
 from _pytest.python import Function
-import pytest
 
 
 def test_wrapped_getfslineno() -> None:
@@ -21,8 +18,8 @@ def test_wrapped_getfslineno() -> None:
     def wrapped_func(x, y, z):
         pass
 
-    _fs, lineno = getfslineno(wrapped_func)
-    _fs2, lineno2 = getfslineno(wrap)
+    fs, lineno = getfslineno(wrapped_func)
+    fs2, lineno2 = getfslineno(wrap)
     assert lineno > lineno2, "getfslineno does not unwrap correctly"
 
 
@@ -45,9 +42,8 @@ class TestMockDecoration:
         assert values == ("x",)
 
     def test_getfuncargnames_patching(self):
-        from unittest.mock import patch
-
         from _pytest.compat import getfuncargnames
+        from unittest.mock import patch
 
         class T:
             def original(self, x, y, z):
@@ -59,57 +55,6 @@ class TestMockDecoration:
 
         values = getfuncargnames(f)
         assert values == ("y", "z")
-
-    def test_getfuncargnames_patch_multiple(self) -> None:
-        from unittest.mock import DEFAULT
-        from unittest.mock import patch
-
-        from _pytest.compat import getfuncargnames
-
-        class T:
-            a = b = c = None
-
-        # Only attributes patched with DEFAULT are passed as keyword arguments.
-        @patch.multiple(T, a=DEFAULT, b=DEFAULT, c=1)
-        def f(x, a, b, c):
-            pass  # pragma: no cover
-
-        values = getfuncargnames(f)
-        assert values == ("x", "c")
-
-    def test_unittest_mock_patch_multiple(self, pytester: Pytester) -> None:
-        """Mocks passed by patch.multiple are not requested as fixtures (#8748)."""
-        pytester.makepyfile(
-            """
-            import os.path
-            from unittest.mock import DEFAULT, patch
-
-            class Foo:
-                def bar(self):
-                    pass
-
-                def baz(self):
-                    pass
-
-            class TestFoo:
-                @patch.multiple(Foo, bar=DEFAULT)
-                def test_method(self, bar):
-                    Foo().bar()
-                    bar.assert_called_once_with()
-
-            @patch("os.path.abspath")
-            @patch.multiple(Foo, bar=DEFAULT, baz=DEFAULT)
-            def test_function(abspath, bar, baz, tmp_path):
-                os.path.abspath("hello")
-                abspath.assert_any_call("hello")
-                Foo().baz()
-                baz.assert_called_once_with()
-                bar.assert_not_called()
-                assert tmp_path.is_dir()
-        """
-        )
-        reprec = pytester.inline_run()
-        reprec.assertoutcome(passed=2)
 
     def test_unittest_mock(self, pytester: Pytester) -> None:
         pytester.makepyfile(
@@ -216,7 +161,7 @@ class TestMockDecoration:
             @mock.patch("os.path.abspath")
             @mock.patch("os.path.normpath")
             @mock.patch("os.path.basename", new=mock_basename)
-            def test_something(normpath, abspath, tmp_path):
+            def test_someting(normpath, abspath, tmp_path):
                 abspath.return_value = "this"
                 os.path.normpath(os.path.abspath("hello"))
                 normpath.assert_any_call("this")
@@ -229,7 +174,7 @@ class TestMockDecoration:
         funcnames = [
             call.report.location[2] for call in calls if call.report.when == "call"
         ]
-        assert funcnames == ["T.test_hello", "test_something"]
+        assert funcnames == ["T.test_hello", "test_someting"]
 
     def test_mock_sorting(self, pytester: Pytester) -> None:
         pytest.importorskip("mock", "1.0.1")
@@ -458,59 +403,27 @@ class TestParameterize:
         res = pytester.runpytest("--collect-only")
         res.stdout.fnmatch_lines(["*spam-2*", "*ham-2*"])
 
-    def test_param_rejects_usefixtures(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            """
-            import pytest
-
-            @pytest.mark.parametrize("x", [
-                pytest.param(1, marks=[pytest.mark.usefixtures("foo")]),
-            ])
-            def test_foo(x):
-                pass
-        """
-        )
-        res = pytester.runpytest("--collect-only")
-        res.stdout.fnmatch_lines(
-            ["*test_param_rejects_usefixtures.py:4*", "*pytest.param(*"]
-        )
-
 
 def test_function_instance(pytester: Pytester) -> None:
     items = pytester.getitems(
         """
         def test_func(): pass
-
         class TestIt:
             def test_method(self): pass
-
             @classmethod
             def test_class(cls): pass
-
             @staticmethod
             def test_static(): pass
         """
     )
-    assert len(items) == 4
-
+    assert len(items) == 3
     assert isinstance(items[0], Function)
     assert items[0].name == "test_func"
     assert items[0].instance is None
-
     assert isinstance(items[1], Function)
     assert items[1].name == "test_method"
     assert items[1].instance is not None
     assert items[1].instance.__class__.__name__ == "TestIt"
-
-    # Even class and static methods get an instance!
-    # This is the instance used for bound fixture methods, which
-    # class/staticmethod tests are perfectly able to request.
     assert isinstance(items[2], Function)
-    assert items[2].name == "test_class"
-    assert items[2].instance is not None
-
-    assert isinstance(items[3], Function)
-    assert items[3].name == "test_static"
-    assert items[3].instance is not None
-
-    assert items[1].instance is not items[2].instance is not items[3].instance
+    assert items[2].name == "test_static"
+    assert items[2].instance is None

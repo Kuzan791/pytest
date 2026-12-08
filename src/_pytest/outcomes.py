@@ -1,23 +1,35 @@
 """Exception classes and constants handling test outcomes as well as
 functions creating them."""
-
-from __future__ import annotations
-
-import importlib
 import sys
+import warnings
 from typing import Any
-from typing import ClassVar
+from typing import Callable
+from typing import cast
 from typing import NoReturn
+from typing import Optional
+from typing import Type
+from typing import TypeVar
+
+from _pytest.deprecated import KEYWORD_MSG_ARG
+
+TYPE_CHECKING = False  # Avoid circular import through compat.
+
+if TYPE_CHECKING:
+    from typing_extensions import Protocol
+else:
+    # typing.Protocol is only available starting from Python 3.8. It is also
+    # available from typing_extensions, but we don't want a runtime dependency
+    # on that. So use a dummy runtime implementation.
+    from typing import Generic
+
+    Protocol = Generic
 
 
 class OutcomeException(BaseException):
-    """Signals a test or collection outcome (skip, fail, xfail, ...).
+    """OutcomeException and its subclass instances indicate and contain info
+    about test and collection outcomes."""
 
-    Derives from BaseException so ``except Exception:`` won't swallow it.
-    Catch it only to re-raise.
-    """
-
-    def __init__(self, msg: str | None = None, pytrace: bool = True) -> None:
+    def __init__(self, msg: Optional[str] = None, pytrace: bool = True) -> None:
         if msg is not None and not isinstance(msg, str):
             error_msg = (  # type: ignore[unreachable]
                 "{} expected string as 'msg' parameter, got '{}' instead.\n"
@@ -46,7 +58,7 @@ class Skipped(OutcomeException):
 
     def __init__(
         self,
-        msg: str | None = None,
+        msg: Optional[str] = None,
         pytrace: bool = True,
         allow_module_level: bool = False,
         *,
@@ -69,18 +81,41 @@ class Exit(Exception):
     """Raised for immediate program exits (no tracebacks/summaries)."""
 
     def __init__(
-        self, msg: str = "unknown reason", returncode: int | None = None
+        self, msg: str = "unknown reason", returncode: Optional[int] = None
     ) -> None:
         self.msg = msg
         self.returncode = returncode
         super().__init__(msg)
 
 
-class XFailed(Failed):
-    """Raised from an explicit call to pytest.xfail()."""
+# Elaborate hack to work around https://github.com/python/mypy/issues/2087.
+# Ideally would just be `exit.Exception = Exit` etc.
+
+_F = TypeVar("_F", bound=Callable[..., object])
+_ET = TypeVar("_ET", bound=Type[BaseException])
 
 
-class _Exit:
+class _WithException(Protocol[_F, _ET]):
+    Exception: _ET
+    __call__: _F
+
+
+def _with_exception(exception_type: _ET) -> Callable[[_F], _WithException[_F, _ET]]:
+    def decorate(func: _F) -> _WithException[_F, _ET]:
+        func_with_exception = cast(_WithException[_F, _ET], func)
+        func_with_exception.Exception = exception_type
+        return func_with_exception
+
+    return decorate
+
+
+# Exposed helper methods.
+
+
+@_with_exception(Exit)
+def exit(
+    reason: str = "", returncode: Optional[int] = None, *, msg: Optional[str] = None
+) -> NoReturn:
     """Exit testing process.
 
     :param reason:
@@ -88,24 +123,30 @@ class _Exit:
         only because `msg` is deprecated.
 
     :param returncode:
-        Return code to be used when exiting pytest. None means the same as ``0`` (no error),
-        same as :func:`sys.exit`.
+        Return code to be used when exiting pytest.
 
-    :raises pytest.exit.Exception:
-        The exception that is raised.
+    :param msg:
+        Same as ``reason``, but deprecated. Will be removed in a future version, use ``reason`` instead.
     """
+    __tracebackhide__ = True
+    from _pytest.config import UsageError
 
-    Exception: ClassVar[type[Exit]] = Exit
+    if reason and msg:
+        raise UsageError(
+            "cannot pass reason and msg to exit(), `msg` is deprecated, use `reason`."
+        )
+    if not reason:
+        if msg is None:
+            raise UsageError("exit() requires a reason argument")
+        warnings.warn(KEYWORD_MSG_ARG.format(func="exit"), stacklevel=2)
+        reason = msg
+    raise Exit(reason, returncode)
 
-    def __call__(self, reason: str = "", returncode: int | None = None) -> NoReturn:
-        __tracebackhide__ = True
-        raise Exit(msg=reason, returncode=returncode)
 
-
-exit: _Exit = _Exit()
-
-
-class _Skip:
+@_with_exception(Skipped)
+def skip(
+    reason: str = "", *, allow_module_level: bool = False, msg: Optional[str] = None
+) -> NoReturn:
     """Skip an executing test with the given message.
 
     This function should be called only during testing (setup, call or teardown) or
@@ -116,15 +157,11 @@ class _Skip:
         The message to show the user as reason for the skip.
 
     :param allow_module_level:
-        Allows this function to be called at module level.
-        Raising the skip exception at module level will stop
-        the execution of the module and prevent the collection of all tests in the module,
-        even those defined before the `skip` call.
+        Allows this function to be called at module level, skipping the rest
+        of the module. Defaults to False.
 
-        Defaults to False.
-
-    :raises pytest.skip.Exception:
-        The exception that is raised.
+    :param msg:
+        Same as ``reason``, but deprecated. Will be removed in a future version, use ``reason`` instead.
 
     .. note::
         It is better to use the :ref:`pytest.mark.skipif ref` marker when
@@ -133,18 +170,13 @@ class _Skip:
         Similarly, use the ``# doctest: +SKIP`` directive (see :py:data:`doctest.SKIP`)
         to skip a doctest statically.
     """
-
-    Exception: ClassVar[type[Skipped]] = Skipped
-
-    def __call__(self, reason: str = "", allow_module_level: bool = False) -> NoReturn:
-        __tracebackhide__ = True
-        raise Skipped(msg=reason, allow_module_level=allow_module_level)
+    __tracebackhide__ = True
+    reason = _resolve_msg_to_reason("skip", reason, msg)
+    raise Skipped(msg=reason, allow_module_level=allow_module_level)
 
 
-skip: _Skip = _Skip()
-
-
-class _Fail:
+@_with_exception(Failed)
+def fail(reason: str = "", pytrace: bool = True, msg: Optional[str] = None) -> NoReturn:
     """Explicitly fail an executing test with the given message.
 
     :param reason:
@@ -154,125 +186,108 @@ class _Fail:
         If False, msg represents the full failure information and no
         python traceback will be reported.
 
-    :raises pytest.fail.Exception:
-        The exception that is raised.
+    :param msg:
+        Same as ``reason``, but deprecated. Will be removed in a future version, use ``reason`` instead.
     """
-
-    Exception: ClassVar[type[Failed]] = Failed
-
-    def __call__(self, reason: str = "", pytrace: bool = True) -> NoReturn:
-        __tracebackhide__ = True
-        raise Failed(msg=reason, pytrace=pytrace)
+    __tracebackhide__ = True
+    reason = _resolve_msg_to_reason("fail", reason, msg)
+    raise Failed(msg=reason, pytrace=pytrace)
 
 
-fail: _Fail = _Fail()
+def _resolve_msg_to_reason(
+    func_name: str, reason: str, msg: Optional[str] = None
+) -> str:
+    """
+    Handles converting the deprecated msg parameter if provided into
+    reason, raising a deprecation warning.  This function will be removed
+    when the optional msg argument is removed from here in future.
+
+    :param str func_name:
+        The name of the offending function, this is formatted into the deprecation message.
+
+    :param str reason:
+        The reason= passed into either pytest.fail() or pytest.skip()
+
+    :param str msg:
+        The msg= passed into either pytest.fail() or pytest.skip().  This will
+        be converted into reason if it is provided to allow pytest.skip(msg=) or
+        pytest.fail(msg=) to continue working in the interim period.
+
+    :returns:
+        The value to use as reason.
+
+    """
+    __tracebackhide__ = True
+    if msg is not None:
+
+        if reason:
+            from pytest import UsageError
+
+            raise UsageError(
+                f"Passing both ``reason`` and ``msg`` to pytest.{func_name}(...) is not permitted."
+            )
+        warnings.warn(KEYWORD_MSG_ARG.format(func=func_name), stacklevel=3)
+        reason = msg
+    return reason
 
 
-class _XFail:
+class XFailed(Failed):
+    """Raised from an explicit call to pytest.xfail()."""
+
+
+@_with_exception(XFailed)
+def xfail(reason: str = "") -> NoReturn:
     """Imperatively xfail an executing test or setup function with the given reason.
 
     This function should be called only during testing (setup, call or teardown).
-
-    No other code is executed after using ``xfail()`` (it is implemented
-    internally by raising an exception).
-
-    :param reason:
-        The message to show the user as reason for the xfail.
 
     .. note::
         It is better to use the :ref:`pytest.mark.xfail ref` marker when
         possible to declare a test to be xfailed under certain conditions
         like known bugs or missing features.
-
-    :raises pytest.xfail.Exception:
-        The exception that is raised.
     """
-
-    Exception: ClassVar[type[XFailed]] = XFailed
-
-    def __call__(self, reason: str = "") -> NoReturn:
-        __tracebackhide__ = True
-        raise XFailed(msg=reason)
-
-
-xfail: _XFail = _XFail()
+    __tracebackhide__ = True
+    raise XFailed(reason)
 
 
 def importorskip(
-    modname: str,
-    minversion: str | None = None,
-    reason: str | None = None,
-    *,
-    exc_type: type[ImportError] | None = None,
+    modname: str, minversion: Optional[str] = None, reason: Optional[str] = None
 ) -> Any:
     """Import and return the requested module ``modname``, or skip the
     current test if the module cannot be imported.
 
-    :param modname:
+    :param str modname:
         The name of the module to import.
-    :param minversion:
+    :param str minversion:
         If given, the imported module's ``__version__`` attribute must be at
         least this minimal version, otherwise the test is still skipped.
-    :param reason:
+    :param str reason:
         If given, this reason is shown as the message when the module cannot
         be imported.
-    :param exc_type:
-        The exception that should be captured in order to skip modules.
-        Must be :py:class:`ImportError` or a subclass.
-
-        Defaults to :class:`ModuleNotFoundError` when not given, which means
-        the module must be missing for the test to be skipped.
-        Pass ``exc_type=ImportError`` to also skip modules that raise
-        :class:`ImportError` during import.
-
-        See :ref:`import-or-skip-import-error` for details.
-
 
     :returns:
         The imported module. This should be assigned to its canonical name.
 
-    :raises pytest.skip.Exception:
-        If the module cannot be imported.
-
     Example::
 
         docutils = pytest.importorskip("docutils")
-
-    .. versionadded:: 8.2
-
-        The ``exc_type`` parameter.
-
-    .. versionchanged:: 9.1
-
-        The default for ``exc_type`` is now :class:`ModuleNotFoundError`.
     """
     import warnings
 
     __tracebackhide__ = True
     compile(modname, "", "eval")  # to catch syntaxerrors
 
-    # Keep the public signature compatible while using the pytest 9.1 default behavior.
-    if exc_type is None:
-        exc_type = ModuleNotFoundError
-
-    skipped: Skipped | None = None
-
     with warnings.catch_warnings():
         # Make sure to ignore ImportWarnings that might happen because
         # of existing directories with the same name we're trying to
         # import but without a __init__.py file.
         warnings.simplefilter("ignore")
-
         try:
-            importlib.import_module(modname)
-        except exc_type as exc:
-            # Do not raise or issue warnings inside the catch_warnings() block.
+            __import__(modname)
+        except ImportError as exc:
             if reason is None:
                 reason = f"could not import {modname!r}: {exc}"
-            skipped = Skipped(reason, allow_module_level=True)
-    if skipped:
-        raise skipped
-
+            raise Skipped(reason, allow_module_level=True) from None
     mod = sys.modules[modname]
     if minversion is None:
         return mod
@@ -283,7 +298,8 @@ def importorskip(
 
         if verattr is None or Version(verattr) < Version(minversion):
             raise Skipped(
-                f"module {modname!r} has __version__ {verattr!r}, required is: {minversion!r}",
+                "module %r has __version__ %r, required is: %r"
+                % (modname, verattr, minversion),
                 allow_module_level=True,
             )
     return mod

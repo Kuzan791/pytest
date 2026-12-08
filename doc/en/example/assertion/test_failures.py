@@ -1,8 +1,5 @@
-from __future__ import annotations
-
 import os.path
 import shutil
-
 
 failure_demo = os.path.join(os.path.dirname(__file__), "failure_demo.py")
 pytest_plugins = ("pytester",)

@@ -1,34 +1,31 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import ast
-from collections.abc import Generator
-from collections.abc import Mapping
-import dis
 import errno
-from functools import partial
 import glob
 import importlib
-from importlib.util import source_hash
-import inspect
 import marshal
 import os
-from pathlib import Path
 import py_compile
-import re
 import stat
 import sys
 import textwrap
-from typing import cast
-from unittest import mock
 import zipfile
+from functools import partial
+from pathlib import Path
+from typing import cast
+from typing import Dict
+from typing import Generator
+from typing import List
+from typing import Mapping
+from typing import Optional
+from typing import Set
+from unittest import mock
 
 import _pytest._code
+import pytest
 from _pytest._io.saferepr import DEFAULT_REPR_MAX_SIZE
 from _pytest.assertion import util
 from _pytest.assertion.rewrite import _get_assertion_exprs
 from _pytest.assertion.rewrite import _get_maxsize_for_saferepr
-from _pytest.assertion.rewrite import _saferepr
 from _pytest.assertion.rewrite import AssertionRewritingHook
 from _pytest.assertion.rewrite import get_cache_dir
 from _pytest.assertion.rewrite import PYC_TAIL
@@ -38,7 +35,6 @@ from _pytest.config import Config
 from _pytest.config import ExitCode
 from _pytest.pathlib import make_numbered_dir
 from _pytest.pytester import Pytester
-import pytest
 
 
 def rewrite(src: str) -> ast.Module:
@@ -48,13 +44,13 @@ def rewrite(src: str) -> ast.Module:
 
 
 def getmsg(
-    f, extra_ns: Mapping[str, object] | None = None, *, must_pass: bool = False
-) -> str | None:
+    f, extra_ns: Optional[Mapping[str, object]] = None, *, must_pass: bool = False
+) -> Optional[str]:
     """Rewrite the assertions in f, run it, and get the failure message."""
     src = "\n".join(_pytest._code.Code.from_function(f).source().lines)
     mod = rewrite(src)
     code = compile(mod, "<test>", "exec")
-    ns: dict[str, object] = {}
+    ns: Dict[str, object] = {}
     if extra_ns is not None:
         ns.update(extra_ns)
     exec(code, ns)
@@ -133,212 +129,11 @@ class TestAssertionRewrite:
             if isinstance(node, ast.Import):
                 continue
             for n in [node, *ast.iter_child_nodes(node)]:
-                assert isinstance(n, ast.stmt | ast.expr)
-                for location in [
-                    (n.lineno, n.col_offset),
-                    (n.end_lineno, n.end_col_offset),
-                ]:
-                    assert (3, 0) <= location <= (6, 3)
-
-    def test_positions_are_preserved(self) -> None:
-        """Ensure AST positions are preserved during rewriting (#12818)."""
-
-        def preserved(code: str) -> None:
-            s = textwrap.dedent(code)
-            locations = []
-
-            def loc(msg: str | None = None) -> None:
-                frame = inspect.currentframe()
-                assert frame
-                frame = frame.f_back
-                assert frame
-                frame = frame.f_back
-                assert frame
-
-                offset = frame.f_lasti
-
-                instructions = {i.offset: i for i in dis.get_instructions(frame.f_code)}
-
-                # skip CACHE instructions
-                while offset not in instructions and offset >= 0:
-                    offset -= 1
-
-                instruction = instructions[offset]
-                if sys.version_info >= (3, 11):
-                    position = instruction.positions
-                else:
-                    position = instruction.starts_line
-
-                locations.append((msg, instruction.opname, position))
-
-            globals = {"loc": loc}
-
-            m = rewrite(s)
-            mod = compile(m, "<string>", "exec")
-            exec(mod, globals, globals)
-            transformed_locations = locations
-            locations = []
-
-            mod = compile(s, "<string>", "exec")
-            exec(mod, globals, globals)
-            original_locations = locations
-
-            assert len(original_locations) > 0
-            assert original_locations == transformed_locations
-
-        preserved("""
-            def f():
-                loc()
-                return 8
-
-            assert f() in [8]
-            assert (f()
-                    in
-                    [8])
-        """)
-
-        preserved("""
-            class T:
-                def __init__(self):
-                    loc("init")
-                def __getitem__(self,index):
-                    loc("getitem")
-                    return index
-
-            assert T()[5] == 5
-            assert (T
-                    ()
-                    [5]
-                    ==
-                    5)
-        """)
-
-        for name, op in [
-            ("pos", "+"),
-            ("neg", "-"),
-            ("invert", "~"),
-        ]:
-            preserved(f"""
-                class T:
-                    def __{name}__(self):
-                        loc("{name}")
-                        return "{name}"
-
-                assert {op}T() == "{name}"
-                assert ({op}
-                        T
-                        ()
-                        ==
-                        "{name}")
-            """)
-
-        for name, op in [
-            ("add", "+"),
-            ("sub", "-"),
-            ("mul", "*"),
-            ("truediv", "/"),
-            ("floordiv", "//"),
-            ("mod", "%"),
-            ("pow", "**"),
-            ("lshift", "<<"),
-            ("rshift", ">>"),
-            ("or", "|"),
-            ("xor", "^"),
-            ("and", "&"),
-            ("matmul", "@"),
-        ]:
-            preserved(f"""
-                class T:
-                    def __{name}__(self,other):
-                        loc("{name}")
-                        return other
-
-                    def __r{name}__(self,other):
-                        loc("r{name}")
-                        return other
-
-                assert T() {op} 2 == 2
-                assert 2 {op} T() == 2
-
-                assert (T
-                        ()
-                        {op}
-                        2
-                        ==
-                        2)
-
-                assert (2
-                        {op}
-                        T
-                        ()
-                        ==
-                        2)
-        """)
-
-        for name, op in [
-            ("eq", "=="),
-            ("ne", "!="),
-            ("lt", "<"),
-            ("le", "<="),
-            ("gt", ">"),
-            ("ge", ">="),
-        ]:
-            preserved(f"""
-                class T:
-                    def __{name}__(self,other):
-                        loc()
-                        return True
-
-                assert  T() {op} 5
-                assert  (T
-                        ()
-                        {op}
-                        5)
-        """)
-
-        for name, op in [
-            ("eq", "=="),
-            ("ne", "!="),
-            ("lt", ">"),
-            ("le", ">="),
-            ("gt", "<"),
-            ("ge", "<="),
-            ("contains", "in"),
-        ]:
-            preserved(f"""
-                class T:
-                    def __{name}__(self,other):
-                        loc()
-                        return True
-
-                assert  5 {op} T()
-                assert  (5
-                         {op}
-                         T
-                         ())
-        """)
-
-        preserved("""
-            def func(value):
-                loc("func")
-                return value
-
-            class T:
-                def __iter__(self):
-                    loc("iter")
-                    return iter([5])
-
-            assert  func(*T()) == 5
-        """)
-
-        preserved("""
-            class T:
-                def __getattr__(self,name):
-                    loc()
-                    return name
-
-            assert  T().attr == "attr"
-        """)
+                assert n.lineno == 3
+                assert n.col_offset == 0
+                if sys.version_info >= (3, 8):
+                    assert n.end_lineno == 6
+                    assert n.end_col_offset == 3
 
     def test_dont_rewrite(self) -> None:
         s = """'PYTEST_DONT_REWRITE'\nassert 14"""
@@ -365,8 +160,7 @@ class TestAssertionRewrite:
             "def special_asserter():\n"
             "    def special_assert(x, y):\n"
             "        assert x == y\n"
-            "    return special_assert\n",
-            encoding="utf-8",
+            "    return special_assert\n"
         )
         pytester.makeconftest('pytest_plugins = ["plugin"]')
         pytester.makepyfile("def test(special_asserter): special_asserter(1, 2)\n")
@@ -379,9 +173,7 @@ class TestAssertionRewrite:
         pytester.makepyfile(test_y="x = 1")
         xdir = pytester.mkdir("x")
         pytester.mkpydir(str(xdir.joinpath("test_Y")))
-        xdir.joinpath("test_Y").joinpath("__init__.py").write_text(
-            "x = 2", encoding="utf-8"
-        )
+        xdir.joinpath("test_Y").joinpath("__init__.py").write_text("x = 2")
         pytester.makepyfile(
             "import test_y\n"
             "import test_Y\n"
@@ -405,7 +197,7 @@ class TestAssertionRewrite:
         assert getmsg(f2) == "assert False"
 
         def f3() -> None:
-            assert a_global  # type: ignore[name-defined] # noqa: F821
+            assert a_global  # type: ignore[name-defined] # noqa
 
         assert getmsg(f3, {"a_global": False}) == "assert False"
 
@@ -513,7 +305,9 @@ class TestAssertionRewrite:
         )
         result = pytester.runpytest()
         assert result.ret == 1
-        result.stdout.fnmatch_lines([f"*AssertionError*{(1, 2)!r}*", "*assert 1 == 2*"])
+        result.stdout.fnmatch_lines(
+            ["*AssertionError*%s*" % repr((1, 2)), "*assert 1 == 2*"]
+        )
 
     def test_assertion_message_expr(self, pytester: Pytester) -> None:
         pytester.makepyfile(
@@ -544,56 +338,6 @@ class TestAssertionRewrite:
         result = pytester.runpytest()
         assert result.ret == 1
         result.stdout.fnmatch_lines(["*AssertionError: b'ohai!'", "*assert False"])
-
-    def test_assertion_message_verbosity(self, pytester: Pytester) -> None:
-        """
-        Obey verbosity levels when printing the "message" part of assertions, when they are
-        non-strings (#6682).
-        """
-        pytester.makepyfile(
-            """
-            class LongRepr:
-
-                def __repr__(self):
-                    return "A" * 500
-
-            def test_assertion_verbosity():
-                assert False, LongRepr()
-            """
-        )
-        # Normal verbosity: assertion message gets abbreviated.
-        result = pytester.runpytest()
-        assert result.ret == 1
-        result.stdout.re_match_lines(
-            [r".*AssertionError: A+\.\.\.A+$", ".*assert False"]
-        )
-
-        # High-verbosity: do not abbreviate the assertion message.
-        result = pytester.runpytest("-vv")
-        assert result.ret == 1
-        result.stdout.re_match_lines([r".*AssertionError: A+$", ".*assert False"])
-
-    def test_assertion_message_verbosity_collection(self, pytester: Pytester) -> None:
-        """
-        With -vv, the "message" part of assertions must not elide collection
-        elements with "..." either (#12307).
-        """
-        pytester.makepyfile(
-            """
-            def test_assertion_verbosity_collection():
-                assert False, list(range(100))
-            """
-        )
-        # Normal verbosity: collection elements are elided.
-        result = pytester.runpytest()
-        assert result.ret == 1
-        result.stdout.fnmatch_lines(["*AssertionError: [[]0, 1, 2, 3, 4, 5, ...*"])
-
-        # High-verbosity: show the collection in full.
-        result = pytester.runpytest("-vv")
-        assert result.ret == 1
-        result.stdout.fnmatch_lines(["*AssertionError: [[]0, 1, 2,*98, 99[]]*"])
-        result.stdout.no_fnmatch_line("*AssertionError: *...*")
 
     def test_boolop(self) -> None:
         def f1() -> None:
@@ -675,14 +419,14 @@ class TestAssertionRewrite:
         getmsg(f11, must_pass=True)
 
     def test_short_circuit_evaluation(self) -> None:
-        def f1() -> None:  # pragma: no cover
-            assert True or explode  # type: ignore[name-defined,unreachable] # noqa: F821,SIM222
+        def f1() -> None:
+            assert True or explode  # type: ignore[name-defined,unreachable] # noqa: F821
 
         getmsg(f1, must_pass=True)
 
         def f2() -> None:
             x = 1
-            assert x == 1 or x == 2  # noqa: PLR1714
+            assert x == 1 or x == 2
 
         getmsg(f2, must_pass=True)
 
@@ -725,8 +469,8 @@ class TestAssertionRewrite:
         assert getmsg(f2) == "assert not (5 % 4)"
 
     def test_boolop_percent(self) -> None:
-        def f1() -> None:  # pragma: no cover
-            assert 3 % 2 and False  # noqa: SIM223
+        def f1() -> None:
+            assert 3 % 2 and False
 
         assert getmsg(f1) == "assert ((3 % 2) and False)"
 
@@ -939,25 +683,6 @@ class TestAssertionRewrite:
         assert msg is not None
         assert "<MY42 object> < 0" in msg
 
-    def test_assert_handling_raise_in__iter__(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            """\
-            class A:
-                def __iter__(self):
-                    raise ValueError()
-
-                def __eq__(self, o: object) -> bool:
-                    return self is o
-
-                def __repr__(self):
-                    return "<A object>"
-
-            assert A() == A()
-            """
-        )
-        result = pytester.runpytest()
-        result.stdout.fnmatch_lines(["*E*assert <A object> == <A object>"])
-
     def test_formatchar(self) -> None:
         def f() -> None:
             assert "%test" == "test"  # type: ignore[comparison-overlap]
@@ -998,27 +723,10 @@ class TestAssertionRewrite:
         assert "UnicodeDecodeError" not in msg
         assert "UnicodeEncodeError" not in msg
 
-    def test_assert_fixture(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            """\
-        import pytest
-        @pytest.fixture
-        def fixt():
-            return 42
-
-        def test_something():  # missing "fixt" argument
-            assert fixt == 42
-            """
-        )
-        result = pytester.runpytest()
-        result.stdout.fnmatch_lines(
-            ["*assert <pytest_fixture(<function fixt at *>)> == 42*"]
-        )
-
 
 class TestRewriteOnImport:
     def test_pycache_is_a_file(self, pytester: Pytester) -> None:
-        pytester.path.joinpath("__pycache__").write_text("Hello", encoding="utf-8")
+        pytester.path.joinpath("__pycache__").write_text("Hello")
         pytester.makepyfile(
             """
             def test_rewritten():
@@ -1051,13 +759,18 @@ class TestRewriteOnImport:
             f.close()
         z.chmod(256)
         pytester.makepyfile(
-            f"""
+            """
             import sys
-            sys.path.append({z_fn!r})
+            sys.path.append(%r)
             import test_gum.test_lizard"""
+            % (z_fn,)
         )
         assert pytester.runpytest().ret == ExitCode.NO_TESTS_COLLECTED
 
+    @pytest.mark.skipif(
+        sys.version_info < (3, 9),
+        reason="importlib.resources.files was introduced in 3.9",
+    )
     def test_load_resource_via_files_with_rewrite(self, pytester: Pytester) -> None:
         example = pytester.path.joinpath("demo") / "example"
         init = pytester.path.joinpath("demo") / "__init__.py"
@@ -1105,10 +818,9 @@ def test_rewritten():
             """
             import os
             def test_no_bytecode():
-                assert "__pycache__" in __spec__.cached
-                assert not os.path.exists(__spec__.cached)
-                assert not os.path.exists(os.path.dirname(__spec__.cached))
-            """
+                assert "__pycache__" in __cached__
+                assert not os.path.exists(__cached__)
+                assert not os.path.exists(os.path.dirname(__cached__))"""
         )
         monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
         assert pytester.runpytest_subprocess().ret == 0
@@ -1161,72 +873,8 @@ def test_rewritten():
             glob.glob("__pycache__/*.pyc")
         )
 
-    @pytest.mark.parametrize("implementation", ["import-lib", "pure-python"])
-    def test_moved_test_file_updates_code_filename(
-        self,
-        pytester: Pytester,
-        monkeypatch: pytest.MonkeyPatch,
-        implementation: str,
-    ) -> None:
-        """Moving a test module must keep ``co_filename`` synchronized with ``__file__``.
-
-        The rewritten pyc is reused: filenames are corrected in memory, not by
-        rewriting the cache.
-        """
-        from _pytest.assertion.rewrite import _imp_fix_co_filename  # type: ignore[attr-defined]
-
-        monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
-        monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
-
-        if implementation == "import-lib":
-            if _imp_fix_co_filename is None:
-                pytest.skip(
-                    "_imp._fix_co_filename is not available"
-                )  # pragma: no cover
-        else:
-            # The inner pytest runs in a subprocess, so patch there.
-            pytester.makeconftest(
-                """
-                import _pytest.assertion.rewrite as rewrite
-                rewrite._imp_fix_co_filename = None
-                """
-            )
-
-        source = pytester.makepyfile(
-            **{
-                "test1/test_a.py": """
-                from inspect import currentframe
-
-                def test_a():
-                    assert currentframe().f_code.co_filename == __file__
-                """
-            }
-        )
-
-        first = pytester.runpytest_subprocess("-s", "test1/test_a.py")
-        first.assert_outcomes(passed=1)
-
-        pyc = get_cache_dir(source) / ("test_a" + PYC_TAIL)
-        assert pyc.is_file()
-
-        pyc_mtime = pyc.stat().st_mtime_ns
-
-        pytester.path.joinpath("test1").rename(pytester.path.joinpath("test2"))
-
-        moved_source = pytester.path / "test2" / "test_a.py"
-        moved_pyc = get_cache_dir(moved_source) / ("test_a" + PYC_TAIL)
-        assert moved_pyc.is_file()
-
-        second = pytester.runpytest_subprocess("-s", "test2/test_a.py")
-        second.assert_outcomes(passed=1)
-        assert moved_pyc.stat().st_mtime_ns == pyc_mtime
-
     @pytest.mark.skipif('"__pypy__" in sys.modules')
-    def test_pyc_vs_pyo(
-        self,
-        pytester: Pytester,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    def test_pyc_vs_pyo(self, pytester: Pytester, monkeypatch) -> None:
         pytester.makepyfile(
             """
             import pytest
@@ -1235,14 +883,14 @@ def test_rewritten():
                 assert test_optimized.__doc__ is None"""
         )
         p = make_numbered_dir(root=Path(pytester.path), prefix="runpytest-")
-        tmp = f"--basetemp={p}"
-        with monkeypatch.context() as mp:
-            mp.setenv("PYTHONOPTIMIZE", "2")
-            mp.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
-            mp.delenv("PYTHONPYCACHEPREFIX", raising=False)
-            assert pytester.runpytest_subprocess(tmp).ret == 0
-            tagged = "test_pyc_vs_pyo." + PYTEST_TAG
-            assert tagged + ".pyo" in os.listdir("__pycache__")
+        tmp = "--basetemp=%s" % p
+        monkeypatch.setenv("PYTHONOPTIMIZE", "2")
+        monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+        monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+        assert pytester.runpytest_subprocess(tmp).ret == 0
+        tagged = "test_pyc_vs_pyo." + PYTEST_TAG
+        assert tagged + ".pyo" in os.listdir("__pycache__")
+        monkeypatch.undo()
         monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
         monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
         assert pytester.runpytest_subprocess(tmp).ret == 1
@@ -1255,8 +903,7 @@ def test_rewritten():
         pkg.joinpath("test_blah.py").write_text(
             """
 def test_rewritten():
-    assert "@py_builtins" in globals()""",
-            encoding="utf-8",
+    assert "@py_builtins" in globals()"""
         )
         assert pytester.runpytest().ret == 0
 
@@ -1281,23 +928,7 @@ def test_rewritten():
         )
         # needs to be a subprocess because pytester explicitly disables this warning
         result = pytester.runpytest_subprocess()
-        result.stdout.fnmatch_lines(["*Module already imported*; _pytest"])
-
-    def test_rewrite_warning_ignore(self, pytester: Pytester) -> None:
-        pytester.makeconftest(
-            """
-            import pytest
-            pytest.register_assert_rewrite("_pytest")
-        """
-        )
-        # needs to be a subprocess because pytester explicitly disables this warning
-        result = pytester.runpytest_subprocess(
-            "-W",
-            "ignore:Module already imported so cannot be rewritten; _pytest:pytest.PytestAssertRewriteWarning",
-        )
-        # Previously, when the message pattern used to contain an extra `:`, an error was raised.
-        assert not result.stderr.str().strip()
-        result.stdout.no_fnmatch_line("*Module already imported*; _pytest")
+        result.stdout.fnmatch_lines(["*Module already imported*: _pytest"])
 
     def test_rewrite_module_imported_from_conftest(self, pytester: Pytester) -> None:
         pytester.makeconftest(
@@ -1348,28 +979,6 @@ def test_rewritten():
         result.stdout.fnmatch_lines(["*= 1 passed in *=*"])
         result.stdout.no_fnmatch_line("*pytest-warning summary*")
 
-    def test_plugin_imported_as_side_effect_is_rewritten(
-        self, pytester: Pytester
-    ) -> None:
-        """A plugin imported as a side effect of another plugin must still
-        get assertion rewriting (#2353)."""
-        pytester.makepyfile(
-            **{
-                "conftest.py": "pytest_plugins = ['plugin_2353_a', 'plugin_2353_b']",
-                "plugin_2353_a.py": "import plugin_2353_b",
-                "plugin_2353_b.py": "def check():\n    x = 1\n    assert x == 2\n",
-                "test_2353_side_effect.py": (
-                    "import plugin_2353_b\n\ndef test_rewritten():\n"
-                    "    plugin_2353_b.check()\n"
-                ),
-            }
-        )
-        pytester.chdir()
-        result = pytester.runpytest_subprocess()
-        result.assert_outcomes(failed=1)
-        result.stdout.fnmatch_lines(["E *assert 1 == 2*"])
-        result.stdout.no_fnmatch_line("*already imported*")
-
     def test_rewrite_warning_using_pytest_plugins_env_var(
         self, pytester: Pytester, monkeypatch
     ) -> None:
@@ -1400,21 +1009,39 @@ class TestAssertionRewriteHookDetails:
         )
         assert pytester.runpytest().ret == 0
 
-    def test_write_pyc(self, pytester: Pytester, tmp_path) -> None:
-        from _pytest.assertion import AssertionState
+    def test_write_pyc(self, pytester: Pytester, tmp_path, monkeypatch) -> None:
         from _pytest.assertion.rewrite import _write_pyc
+        from _pytest.assertion import AssertionState
 
         config = pytester.parseconfig()
         state = AssertionState(config, "rewrite")
         tmp_path.joinpath("source.py").touch()
-        source_bytes = tmp_path.joinpath("source.py").read_bytes()
+        source_path = str(tmp_path)
         pycpath = tmp_path.joinpath("pyc")
         co = compile("1", "f.py", "single")
-        hash = source_hash(source_bytes)
-        assert _write_pyc(state, co, hash, pycpath)
+        assert _write_pyc(state, co, os.stat(source_path), pycpath)
 
-        with mock.patch.object(os, "replace", side_effect=OSError):
-            assert not _write_pyc(state, co, hash, pycpath)
+        if sys.platform == "win32":
+            from contextlib import contextmanager
+
+            @contextmanager
+            def atomic_write_failed(fn, mode="r", overwrite=False):
+                e = OSError()
+                e.errno = 10
+                raise e
+                yield  # type:ignore[unreachable]
+
+            monkeypatch.setattr(
+                _pytest.assertion.rewrite, "atomic_write", atomic_write_failed
+            )
+        else:
+
+            def raise_oserror(*args):
+                raise OSError()
+
+            monkeypatch.setattr("os.rename", raise_oserror)
+
+        assert not _write_pyc(state, co, os.stat(source_path), pycpath)
 
     def test_resources_provider_for_loader(self, pytester: Pytester) -> None:
         """
@@ -1453,13 +1080,12 @@ class TestAssertionRewriteHookDetails:
         an exception that is propagated to the caller.
         """
         import py_compile
-
         from _pytest.assertion.rewrite import _read_pyc
 
         source = tmp_path / "source.py"
         pyc = Path(str(source) + "c")
 
-        source.write_text("def test(): pass", encoding="utf-8")
+        source.write_text("def test(): pass")
         py_compile.compile(str(source), str(pyc))
 
         contents = pyc.read_bytes()
@@ -1485,39 +1111,10 @@ class TestAssertionRewriteHookDetails:
         fn = tmp_path / "source.py"
         pyc = Path(str(fn) + "c")
 
-        fn.write_text("def test(): assert True", encoding="utf-8")
+        fn.write_text("def test(): assert True")
 
-        hash, co = _rewrite_test(fn, config)
-        _write_pyc(state, co, hash, pyc)
-        assert _read_pyc(fn, pyc, state.trace) is not None
-
-        pyc_bytes = pyc.read_bytes()
-        assert pyc_bytes[4] == 3  # checked-hash flag set
-        assert pyc_bytes[8:16] == hash[:8]
-
-    def test_read_pyc_ignores_mtime(self, tmp_path: Path, pytester: Pytester) -> None:
-        """A pyc stays valid when only the mtime of the source changes.
-
-        This is what makes the cache survive a fresh checkout or a restored
-        CI cache, where every source file gets a new mtime.
-        """
-        from _pytest.assertion import AssertionState
-        from _pytest.assertion.rewrite import _read_pyc
-        from _pytest.assertion.rewrite import _rewrite_test
-        from _pytest.assertion.rewrite import _write_pyc
-
-        config = pytester.parseconfig()
-        state = AssertionState(config, "rewrite")
-
-        fn = tmp_path / "source.py"
-        pyc = Path(str(fn) + "c")
-        fn.write_text("def test(): assert True", encoding="utf-8")
-
-        hash, co = _rewrite_test(fn, config)
-        _write_pyc(state, co, hash, pyc)
-
-        new_mtime = os.stat(fn).st_mtime + 3600
-        os.utime(fn, (new_mtime, new_mtime))
+        source_stat, co = _rewrite_test(fn, config)
+        _write_pyc(state, co, source_stat, pyc)
         assert _read_pyc(fn, pyc, state.trace) is not None
 
     def test_read_pyc_more_invalid(self, tmp_path: Path) -> None:
@@ -1530,74 +1127,40 @@ class TestAssertionRewriteHookDetails:
         source.write_bytes(source_bytes)
 
         magic = importlib.util.MAGIC_NUMBER
-        flags = b"\x03\x00\x00\x00"
-        hash = source_hash(source_bytes)[:8]
+
+        flags = b"\x00\x00\x00\x00"
+
+        mtime = b"\x58\x3c\xb0\x5f"
+        mtime_int = int.from_bytes(mtime, "little")
+        os.utime(source, (mtime_int, mtime_int))
+
+        size = len(source_bytes).to_bytes(4, "little")
+
         code = marshal.dumps(compile(source_bytes, str(source), "exec"))
 
         # Good header.
-        pyc.write_bytes(magic + flags + hash + code)
+        pyc.write_bytes(magic + flags + mtime + size + code)
         assert _read_pyc(source, pyc, print) is not None
 
         # Too short.
-        pyc.write_bytes(magic + flags + hash[:4])
+        pyc.write_bytes(magic + flags + mtime)
         assert _read_pyc(source, pyc, print) is None
 
         # Bad magic.
-        pyc.write_bytes(b"\x12\x34\x56\x78" + flags + hash + code)
+        pyc.write_bytes(b"\x12\x34\x56\x78" + flags + mtime + size + code)
         assert _read_pyc(source, pyc, print) is None
 
-        # Unsupported flags -- including the timestamp based pycs written by
-        # pytest<9.3 and by CPython itself.
-        for bad_flags in (
-            b"\x00\x00\x00\x00",
-            b"\x01\x00\x00\x00",
-            b"\x00\xff\x00\x00",
-        ):
-            pyc.write_bytes(magic + bad_flags + hash + code)
-            assert _read_pyc(source, pyc, print) is None
-
-        # Bad hash.
-        pyc.write_bytes(magic + flags + b"\x00" * 8 + code)
+        # Unsupported flags.
+        pyc.write_bytes(magic + b"\x00\xff\x00\x00" + mtime + size + code)
         assert _read_pyc(source, pyc, print) is None
 
-        # Missing source.
-        pyc.write_bytes(magic + flags + hash + code)
-        source.unlink()
+        # Bad mtime.
+        pyc.write_bytes(magic + flags + b"\x58\x3d\xb0\x5f" + size + code)
         assert _read_pyc(source, pyc, print) is None
 
-    def test_rewrite_picks_up_edit_within_one_mtime_second(
-        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Regression test for #13292.
-
-        The pyc header can only hold a whole-second timestamp, so a file
-        edited twice within the same second used to be served from a stale
-        pyc. Hashing the source instead sidesteps the resolution problem.
-        """
-        monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
-        monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
-
-        source = pytester.path / "test_edited.py"
-        pyc_dir = source.parent / "__pycache__"
-
-        # both revisions are the same size, so only the content differs
-        before = "def test_aaa(): assert True\n"
-        after = "def test_bbb(): assert None\n"
-        assert len(before) == len(after)
-
-        source.write_text(before, encoding="utf-8")
-        assert pytester.runpytest_subprocess("-q").ret == 0
-        (pyc,) = pyc_dir.glob("test_edited.*.pyc")
-        mtime = os.stat(source).st_mtime
-
-        source.write_text(after, encoding="utf-8")
-        # pin the mtime so the edit is indistinguishable by timestamp
-        os.utime(source, (mtime, mtime))
-        assert pyc.exists()  # the pyc written by the first run is still there
-
-        result = pytester.runpytest_subprocess("-q")
-        result.stdout.fnmatch_lines(["*test_bbb*"])
-        assert result.ret != 0
+        # Bad size.
+        pyc.write_bytes(magic + flags + mtime + b"\x99\x00\x00\x00" + code)
+        assert _read_pyc(source, pyc, print) is None
 
     def test_reload_is_same_and_reloads(self, pytester: Pytester) -> None:
         """Reloading a (collected) module after change picks up the change."""
@@ -1613,7 +1176,7 @@ class TestAssertionRewriteHookDetails:
                 return False
 
             def rewrite_self():
-                with open(__file__, 'w', encoding='utf-8') as self:
+                with open(__file__, 'w') as self:
                     self.write('def reloaded(): return True')
             """,
             test_fun="""
@@ -1643,10 +1206,9 @@ class TestAssertionRewriteHookDetails:
                         data = pkgutil.get_data('foo.test_foo', 'data.txt')
                         assert data == b'Hey'
                 """
-            ),
-            encoding="utf-8",
+            )
         )
-        path.joinpath("data.txt").write_text("Hey", encoding="utf-8")
+        path.joinpath("data.txt").write_text("Hey")
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*1 passed*"])
 
@@ -1722,182 +1284,6 @@ class TestIssue2121:
         result.stdout.fnmatch_lines(["*E*assert (1 + 1) == 3"])
 
 
-def test_walrus_rebinding_does_not_outlive_its_statement(
-    pytester: Pytester,
-) -> None:
-    """A walrus target must not be rebound by a later, unrelated assertion.
-
-    The rest of #10743's suite moved to the coverage matrix, which runs
-    in-process.  This one stays here because it needs two tests in one module
-    to say anything: the rewriter may keep no state that survives a statement,
-    let alone a test.  The matrix cannot express that.
-    """
-    pytester.makepyfile(
-        """
-        def test_walrus_operator_change_value():
-            a = True
-            assert (a := None) is None
-
-        def test_walrus_operator_not_override_value():
-            a = True
-            assert a is True
-    """
-    )
-    result = pytester.runpytest()
-    assert result.ret == 0
-
-
-class TestIssue11028:
-    def test_assertion_walrus_operator_in_operand(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            """
-            def test_in_string():
-              assert (obj := "foo") in obj
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-    def test_assertion_walrus_operator_in_operand_json_dumps(
-        self, pytester: Pytester
-    ) -> None:
-        pytester.makepyfile(
-            """
-            import json
-
-            def test_json_encoder():
-                assert (obj := "foo") in json.dumps(obj)
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-    def test_assertion_walrus_operator_equals_operand_function(
-        self, pytester: Pytester
-    ) -> None:
-        pytester.makepyfile(
-            """
-            def f(a):
-                return a
-
-            def test_call_other_function_arg():
-              assert (obj := "foo") == f(obj)
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-    def test_assertion_walrus_operator_equals_operand_function_keyword_arg(
-        self, pytester: Pytester
-    ) -> None:
-        pytester.makepyfile(
-            """
-            def f(a='test'):
-                return a
-
-            def test_call_other_function_k_arg():
-              assert (obj := "foo") == f(a=obj)
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-    def test_assertion_walrus_operator_equals_operand_function_arg_as_function(
-        self, pytester: Pytester
-    ) -> None:
-        pytester.makepyfile(
-            """
-            def f(a='test'):
-                return a
-
-            def test_function_of_function():
-              assert (obj := "foo") == f(f(obj))
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-    def test_assertion_walrus_operator_gt_operand_function(
-        self, pytester: Pytester
-    ) -> None:
-        pytester.makepyfile(
-            """
-            def add_one(a):
-                return a + 1
-
-            def test_gt():
-              assert (obj := 4) > add_one(obj)
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 1
-        result.stdout.fnmatch_lines(["*assert 4 > 5", "*where 5 = add_one(4)"])
-
-
-class TestIssue11239:
-    def test_assertion_walrus_different_test_cases(self, pytester: Pytester) -> None:
-        """Regression for (#11239)
-
-        Walrus operator rewriting would leak to separate test cases if they used the same variables.
-        """
-        pytester.makepyfile(
-            """
-            def test_1():
-                state = {"x": 2}.get("x")
-                assert state is not None
-
-            def test_2():
-                db = {"x": 2}
-                assert (state := db.get("x")) is not None
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-
-class TestIssue14445:
-    """Regression tests for #14445: walrus operator double evaluation."""
-
-    def test_walrus_no_double_eval_basic(self, pytester: Pytester) -> None:
-        """Walrus captures the value at assignment time, not re-evaluated later."""
-        pytester.makepyfile(
-            """
-            class Counter:
-                def __init__(self):
-                    self.value = 0
-                def increment(self):
-                    self.value += 1
-
-            def test_walrus_in_assertion_basic():
-                c = Counter()
-                assert (before := c.value) == 0
-                c.increment()
-                assert before != (after := c.value)
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-    def test_walrus_no_double_eval_running_counter(self, pytester: Pytester) -> None:
-        """Walrus increments fire exactly once per assert statement."""
-        pytester.makepyfile(
-            """
-            def test_walrus_running_counter():
-                count = 0
-                items = []
-                items.append("a")
-                assert (count := count + 1) == len(items)
-                items.append("b")
-                assert (count := count + 1) == len(items)
-                items.append("c")
-                assert (count := count + 1) == len(items)
-                assert count == 3
-        """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-
 @pytest.mark.skipif(
     sys.maxsize <= (2**31 - 1), reason="Causes OverflowError on 32bit systems"
 )
@@ -1962,14 +1348,14 @@ class TestEarlyRewriteBailout:
     @pytest.fixture
     def hook(
         self, pytestconfig, monkeypatch, pytester: Pytester
-    ) -> Generator[AssertionRewritingHook]:
+    ) -> Generator[AssertionRewritingHook, None, None]:
         """Returns a patched AssertionRewritingHook instance so we can configure its initial paths and track
         if PathFinder.find_spec has been called.
         """
         import importlib.machinery
 
-        self.find_spec_calls: list[str] = []
-        self.initial_paths: set[Path] = set()
+        self.find_spec_calls: List[str] = []
+        self.initial_paths: Set[Path] = set()
 
         class StubSession:
             _initialpaths = self.initial_paths
@@ -2060,8 +1446,8 @@ class TestEarlyRewriteBailout:
                     import os
                     import tempfile
 
-                    with tempfile.TemporaryDirectory() as newpath:
-                        os.chdir(newpath)
+                    with tempfile.TemporaryDirectory() as d:
+                        os.chdir(d)
                 """,
                 "test_test.py": """\
                     def test():
@@ -2185,10 +1571,10 @@ class TestAssertionPass:
         result.assert_outcomes(passed=1)
 
 
-# fmt: off
 @pytest.mark.parametrize(
     ("src", "expected"),
     (
+        # fmt: off
         pytest.param(b"", {}, id="trivial"),
         pytest.param(
             b"def x(): assert 1\n",
@@ -2265,11 +1651,11 @@ class TestAssertionPass:
             {1: "5"},
             id="no newline at end of file",
         ),
+        # fmt: on
     ),
 )
 def test_get_assertion_exprs(src, expected) -> None:
     assert _get_assertion_exprs(src) == expected
-# fmt: on
 
 
 def test_try_makedirs(monkeypatch, tmp_path: Path) -> None:
@@ -2303,11 +1689,6 @@ def test_try_makedirs(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(os, "makedirs", partial(fake_mkdir, exc=err))
     assert not try_makedirs(p)
 
-    err = OSError()
-    err.errno = errno.ENOSYS
-    monkeypatch.setattr(os, "makedirs", partial(fake_mkdir, exc=err))
-    assert not try_makedirs(p)
-
     # unhandled OSError should raise
     err = OSError()
     err.errno = errno.ECHILD
@@ -2329,10 +1710,20 @@ class TestPyCacheDir:
     )
     def test_get_cache_dir(self, monkeypatch, prefix, source, expected) -> None:
         monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+
+        if prefix is not None and sys.version_info < (3, 8):
+            pytest.skip("pycache_prefix not available in py<38")
         monkeypatch.setattr(sys, "pycache_prefix", prefix, raising=False)
 
         assert get_cache_dir(Path(source)) == Path(expected)
 
+    @pytest.mark.skipif(
+        sys.version_info < (3, 8), reason="pycache_prefix not available in py<38"
+    )
+    @pytest.mark.skipif(
+        sys.version_info[:2] == (3, 9) and sys.platform.startswith("win"),
+        reason="#9298",
+    )
     def test_sys_pycache_prefix_integration(
         self, tmp_path, monkeypatch, pytester: Pytester
     ) -> None:
@@ -2364,8 +1755,8 @@ class TestPyCacheDir:
         assert test_foo_pyc.is_file()
 
         # normal file: not touched by pytest, normal cache tag
-        bar_init_pyc = (
-            get_cache_dir(bar_init) / f"__init__.{sys.implementation.cache_tag}.pyc"
+        bar_init_pyc = get_cache_dir(bar_init) / "__init__.{cache_tag}.pyc".format(
+            cache_tag=sys.implementation.cache_tag
         )
         assert bar_init_pyc.is_file()
 
@@ -2387,14 +1778,12 @@ class TestReprSizeVerbosity:
     )
     def test_get_maxsize_for_saferepr(self, verbose: int, expected_size) -> None:
         class FakeConfig:
-            def get_verbosity(self, verbosity_type: str | None = None) -> int:
+            def getoption(self, name: str) -> int:
+                assert name == "verbose"
                 return verbose
 
         config = FakeConfig()
         assert _get_maxsize_for_saferepr(cast(Config, config)) == expected_size
-
-    def test_get_maxsize_for_saferepr_no_config(self) -> None:
-        assert _get_maxsize_for_saferepr(None) == DEFAULT_REPR_MAX_SIZE
 
     def create_test_file(self, pytester: Pytester, size: int) -> None:
         pytester.makepyfile(
@@ -2419,157 +1808,3 @@ class TestReprSizeVerbosity:
         self.create_test_file(pytester, DEFAULT_REPR_MAX_SIZE * 10)
         result = pytester.runpytest("-vv")
         result.stdout.no_fnmatch_line("*xxx...xxx*")
-
-
-class TestIssue11140:
-    def test_constant_not_picked_as_module_docstring(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            """\
-            0
-
-            def test_foo():
-                pass
-            """
-        )
-        result = pytester.runpytest()
-        assert result.ret == 0
-
-
-class TestSafereprUnbounded:
-    class Help:
-        def bound_method(self):  # pragma: no cover
-            pass
-
-    def test_saferepr_bound_method(self):
-        """saferepr() of a bound method should show only the method name"""
-        assert _saferepr(self.Help().bound_method) == "bound_method"
-
-    def test_saferepr_unbounded(self):
-        """saferepr() of an unbound method should still show the full information"""
-        obj = self.Help()
-        # using id() to fetch memory address fails on different platforms
-        pattern = re.compile(
-            rf"<{Path(__file__).stem}.{self.__class__.__name__}.Help object at 0x[0-9a-fA-F]*>",
-        )
-        assert pattern.match(_saferepr(obj))
-        assert (
-            _saferepr(self.Help)
-            == f"<class '{Path(__file__).stem}.{self.__class__.__name__}.Help'>"
-        )
-
-
-def test_assertion_failure_when_terminalreporter_is_disabled(
-    pytester: Pytester,
-) -> None:
-    """Assertion rewriting doesn't crash when the terminalreporter plugin is
-    disabled (#14378)."""
-    pytester.makepyfile(
-        """
-        import pytest
-
-        def test():
-            with pytest.raises(AssertionError) as excinfo:
-                assert 0 == 1
-            assert excinfo.value.args[0] == 'assert 0 == 1'
-        """
-    )
-    reprec = pytester.inline_run("-p", "no:terminalreporter")
-    reprec.assertoutcome(passed=1)
-
-
-class TestIssue9582:
-    """Do not rewrite assert statements inside class bodies (#9582)."""
-
-    def test_class_body_assert_ast_preserved(self) -> None:
-        src = textwrap.dedent(
-            """\
-            class Outer:
-                assert 1 == 1
-                if True:
-                    assert 2 == 2
-                try:
-                    assert 3 == 3
-                finally:
-                    assert 4 == 4
-
-                class Inner:
-                    assert 5 == 5
-
-                def method(self):
-                    class Local:
-                        assert 6 == 6
-                    assert 7 == 7
-
-                async def async_method(self):
-                    assert 8 == 8
-
-            assert 9 == 9
-            """
-        )
-        mod = rewrite(src)
-        # Module-level assert was rewritten (original Assert replaced).
-        assert not any(isinstance(stmt, ast.Assert) for stmt in mod.body)
-
-        outer = next(s for s in mod.body if isinstance(s, ast.ClassDef))
-        assert isinstance(outer.body[0], ast.Assert)
-
-        if_stmt = outer.body[1]
-        assert isinstance(if_stmt, ast.If)
-        assert isinstance(if_stmt.body[0], ast.Assert)
-
-        try_stmt = outer.body[2]
-        assert isinstance(try_stmt, ast.Try)
-        assert isinstance(try_stmt.body[0], ast.Assert)
-        assert isinstance(try_stmt.finalbody[0], ast.Assert)
-
-        inner = outer.body[3]
-        assert isinstance(inner, ast.ClassDef)
-        assert isinstance(inner.body[0], ast.Assert)
-
-        method = outer.body[4]
-        assert isinstance(method, ast.FunctionDef)
-        local_cls = method.body[0]
-        assert isinstance(local_cls, ast.ClassDef)
-        assert isinstance(local_cls.body[0], ast.Assert)
-        assert not any(isinstance(s, ast.Assert) for s in method.body[1:])
-
-        async_method = outer.body[5]
-        assert isinstance(async_method, ast.AsyncFunctionDef)
-        assert not any(isinstance(s, ast.Assert) for s in async_method.body)
-
-    def test_enum_class_body_assert(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            """
-            from enum import Enum
-
-            STEP = 100
-
-            class SomeEnum(Enum):
-                FIRST = 100
-                SECOND = FIRST + STEP
-                THIRD = SECOND + STEP
-
-                assert THIRD == 300
-                if THIRD > 0:
-                    assert FIRST == 100
-
-                @classmethod
-                def fail_in_method(cls):
-                    val = 1 + 1
-                    assert cls.FIRST.value == val
-
-            class PlainClass:
-                x = 1
-                assert x == 1
-
-            def test_enum_passed():
-                assert SomeEnum.THIRD.value == 300
-                assert not any(k.startswith("@py_") for k in PlainClass.__dict__)
-
-            def test_method_still_rewritten():
-                SomeEnum.fail_in_method()
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1, failed=1)
-        result.stdout.fnmatch_lines(["*E*assert 100 == 2*"])

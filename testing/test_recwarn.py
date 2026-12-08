@@ -1,14 +1,9 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-import re
-import sys
 import warnings
+from typing import Optional
 
 import pytest
-from pytest import ExitCode
-from pytest import Pytester
-from pytest import WarningsRecorder
+from _pytest.pytester import Pytester
+from _pytest.recwarn import WarningsRecorder
 
 
 def test_recwarn_stacklevel(recwarn: WarningsRecorder) -> None:
@@ -42,47 +37,6 @@ def test_recwarn_captures_deprecation_warning(recwarn: WarningsRecorder) -> None
     assert recwarn.pop(DeprecationWarning)
 
 
-class TestSubclassWarningPop:
-    class ParentWarning(Warning):
-        pass
-
-    class ChildWarning(ParentWarning):
-        pass
-
-    class ChildOfChildWarning(ChildWarning):
-        pass
-
-    @staticmethod
-    def raise_warnings_from_list(_warnings: list[type[Warning]]):
-        for warn in _warnings:
-            warnings.warn(f"Warning {warn().__repr__()}", warn)
-
-    def test_pop_finds_exact_match(self):
-        with pytest.warns((self.ParentWarning, self.ChildWarning)) as record:
-            self.raise_warnings_from_list(
-                [self.ChildWarning, self.ParentWarning, self.ChildOfChildWarning]
-            )
-
-        assert len(record) == 3
-        _warn = record.pop(self.ParentWarning)
-        assert _warn.category is self.ParentWarning
-
-    def test_pop_raises_if_no_match(self):
-        with pytest.raises(AssertionError):
-            with pytest.warns(self.ParentWarning) as record:
-                self.raise_warnings_from_list([self.ParentWarning])
-            record.pop(self.ChildOfChildWarning)
-
-    def test_pop_finds_best_inexact_match(self):
-        with pytest.warns(self.ParentWarning) as record:
-            self.raise_warnings_from_list(
-                [self.ChildOfChildWarning, self.ChildWarning, self.ChildOfChildWarning]
-            )
-
-        _warn = record.pop(self.ParentWarning)
-        assert _warn.category is self.ChildWarning
-
-
 class TestWarningsRecorderChecker:
     def test_recording(self) -> None:
         rec = WarningsRecorder(_ispytest=True)
@@ -98,8 +52,7 @@ class TestWarningsRecorderChecker:
             rec.clear()
             assert len(rec.list) == 0
             assert values is rec.list
-            with pytest.raises(AssertionError):
-                rec.pop()
+            pytest.raises(AssertionError, rec.pop)
 
     def test_warn_stacklevel(self) -> None:
         """#4243"""
@@ -134,7 +87,7 @@ class TestWarningsRecorderChecker:
 class TestDeprecatedCall:
     """test pytest.deprecated_call()"""
 
-    def dep(self, i: int, j: int | None = None) -> int:
+    def dep(self, i: int, j: Optional[int] = None) -> int:
         if i == 0:
             warnings.warn("is deprecated", DeprecationWarning, stacklevel=1)
         return 42
@@ -147,12 +100,10 @@ class TestDeprecatedCall:
 
     def test_deprecated_call_raises(self) -> None:
         with pytest.raises(pytest.fail.Exception, match="No warnings of type"):
-            with pytest.deprecated_call():
-                self.dep(3, 5)
+            pytest.deprecated_call(self.dep, 3, 5)
 
     def test_deprecated_call(self) -> None:
-        with pytest.deprecated_call():
-            self.dep(0, 5)
+        pytest.deprecated_call(self.dep, 0, 5)
 
     def test_deprecated_call_ret(self) -> None:
         ret = pytest.deprecated_call(self.dep, 0)
@@ -174,14 +125,11 @@ class TestDeprecatedCall:
 
     def test_deprecated_explicit_call_raises(self) -> None:
         with pytest.raises(pytest.fail.Exception):
-            with pytest.deprecated_call():
-                self.dep_explicit(3)
+            pytest.deprecated_call(self.dep_explicit, 3)
 
     def test_deprecated_explicit_call(self) -> None:
-        with pytest.deprecated_call():
-            self.dep_explicit(0)
-        with pytest.deprecated_call():
-            self.dep_explicit(0)
+        pytest.deprecated_call(self.dep_explicit, 0)
+        pytest.deprecated_call(self.dep_explicit, 0)
 
     @pytest.mark.parametrize("mode", ["context_manager", "call"])
     def test_deprecated_call_no_warning(self, mode) -> None:
@@ -201,11 +149,11 @@ class TestDeprecatedCall:
                     f()
 
     @pytest.mark.parametrize(
-        "warning_type", [PendingDeprecationWarning, DeprecationWarning, FutureWarning]
+        "warning_type", [PendingDeprecationWarning, DeprecationWarning]
     )
     @pytest.mark.parametrize("mode", ["context_manager", "call"])
     @pytest.mark.parametrize("call_f_first", [True, False])
-    @pytest.mark.filterwarnings("ignore:hi")
+    @pytest.mark.filterwarnings("ignore")
     def test_deprecated_call_modes(self, warning_type, mode, call_f_first) -> None:
         """Ensure deprecated_call() captures a deprecation warning as expected inside its
         block/function.
@@ -224,37 +172,50 @@ class TestDeprecatedCall:
             with pytest.deprecated_call():
                 assert f() == 10
 
+    @pytest.mark.parametrize("mode", ["context_manager", "call"])
+    def test_deprecated_call_exception_is_raised(self, mode) -> None:
+        """If the block of the code being tested by deprecated_call() raises an exception,
+        it must raise the exception undisturbed.
+        """
+
+        def f():
+            raise ValueError("some exception")
+
+        with pytest.raises(ValueError, match="some exception"):
+            if mode == "call":
+                pytest.deprecated_call(f)
+            else:
+                with pytest.deprecated_call():
+                    f()
+
     def test_deprecated_call_specificity(self) -> None:
         other_warnings = [
             Warning,
             UserWarning,
             SyntaxWarning,
             RuntimeWarning,
+            FutureWarning,
             ImportWarning,
             UnicodeWarning,
         ]
         for warning in other_warnings:
 
             def f():
-                warnings.warn(warning("hi"))  # noqa: B023
+                warnings.warn(warning("hi"))
 
-            with pytest.warns(warning):
-                with pytest.raises(pytest.fail.Exception):
-                    pytest.deprecated_call(f)
-                with pytest.raises(pytest.fail.Exception):
-                    with pytest.deprecated_call():
-                        f()
+            with pytest.raises(pytest.fail.Exception):
+                pytest.deprecated_call(f)
+            with pytest.raises(pytest.fail.Exception):
+                with pytest.deprecated_call():
+                    f()
 
     def test_deprecated_call_supports_match(self) -> None:
         with pytest.deprecated_call(match=r"must be \d+$"):
             warnings.warn("value must be 42", DeprecationWarning)
 
-        with pytest.deprecated_call():
-            with pytest.raises(
-                pytest.fail.Exception, match="Regex pattern did not match"
-            ):
-                with pytest.deprecated_call(match=r"must be \d+$"):
-                    warnings.warn("this is not here", DeprecationWarning)
+        with pytest.raises(pytest.fail.Exception):
+            with pytest.deprecated_call(match=r"must be \d+$"):
+                warnings.warn("this is not here", DeprecationWarning)
 
 
 class TestWarns:
@@ -265,14 +226,10 @@ class TestWarns:
 
     def test_several_messages(self) -> None:
         # different messages, b/c Python suppresses multiple identical warnings
-        with pytest.warns(RuntimeWarning):
-            warnings.warn("w1", RuntimeWarning)
-        with pytest.warns(RuntimeWarning):
-            with pytest.raises(pytest.fail.Exception):
-                with pytest.warns(UserWarning):
-                    warnings.warn("w2", RuntimeWarning)
-        with pytest.warns(RuntimeWarning):
-            warnings.warn("w3", RuntimeWarning)
+        pytest.warns(RuntimeWarning, lambda: warnings.warn("w1", RuntimeWarning))
+        with pytest.raises(pytest.fail.Exception):
+            pytest.warns(UserWarning, lambda: warnings.warn("w2", RuntimeWarning))
+        pytest.warns(RuntimeWarning, lambda: warnings.warn("w3", RuntimeWarning))
 
     def test_function(self) -> None:
         pytest.warns(
@@ -280,14 +237,19 @@ class TestWarns:
         )
 
     def test_warning_tuple(self) -> None:
-        with pytest.warns((RuntimeWarning, SyntaxWarning)):
-            warnings.warn("w1", RuntimeWarning)
-        with pytest.warns((RuntimeWarning, SyntaxWarning)):
-            warnings.warn("w2", SyntaxWarning)
-        with pytest.warns(UserWarning, match="^w3$"):
-            with pytest.raises(pytest.fail.Exception):
-                with pytest.warns((RuntimeWarning, SyntaxWarning)):
-                    warnings.warn("w3", UserWarning)
+        pytest.warns(
+            (RuntimeWarning, SyntaxWarning), lambda: warnings.warn("w1", RuntimeWarning)
+        )
+        pytest.warns(
+            (RuntimeWarning, SyntaxWarning), lambda: warnings.warn("w2", SyntaxWarning)
+        )
+        pytest.raises(
+            pytest.fail.Exception,
+            lambda: pytest.warns(
+                (RuntimeWarning, SyntaxWarning),
+                lambda: warnings.warn("w3", UserWarning),
+            ),
+        )
 
     def test_as_contextmanager(self) -> None:
         with pytest.warns(RuntimeWarning):
@@ -296,22 +258,20 @@ class TestWarns:
         with pytest.warns(UserWarning):
             warnings.warn("user", UserWarning)
 
-        with pytest.warns():
-            with pytest.raises(pytest.fail.Exception) as excinfo:
-                with pytest.warns(RuntimeWarning):
-                    warnings.warn("user", UserWarning)
+        with pytest.raises(pytest.fail.Exception) as excinfo:
+            with pytest.warns(RuntimeWarning):
+                warnings.warn("user", UserWarning)
         excinfo.match(
             r"DID NOT WARN. No warnings of type \(.+RuntimeWarning.+,\) were emitted.\n"
-            r" Emitted warnings: \[UserWarning\('user',?\)\]."
+            r"The list of emitted warnings is: \[UserWarning\('user',?\)\]."
         )
 
-        with pytest.warns():
-            with pytest.raises(pytest.fail.Exception) as excinfo:
-                with pytest.warns(UserWarning):
-                    warnings.warn("runtime", RuntimeWarning)
+        with pytest.raises(pytest.fail.Exception) as excinfo:
+            with pytest.warns(UserWarning):
+                warnings.warn("runtime", RuntimeWarning)
         excinfo.match(
             r"DID NOT WARN. No warnings of type \(.+UserWarning.+,\) were emitted.\n"
-            r" Emitted warnings: \[RuntimeWarning\('runtime',?\)]."
+            r"The list of emitted warnings is: \[RuntimeWarning\('runtime',?\)]."
         )
 
         with pytest.raises(pytest.fail.Exception) as excinfo:
@@ -319,20 +279,19 @@ class TestWarns:
                 pass
         excinfo.match(
             r"DID NOT WARN. No warnings of type \(.+UserWarning.+,\) were emitted.\n"
-            r" Emitted warnings: \[\]."
+            r"The list of emitted warnings is: \[\]."
         )
 
         warning_classes = (UserWarning, FutureWarning)
-        with pytest.warns():
-            with pytest.raises(pytest.fail.Exception) as excinfo:
-                with pytest.warns(warning_classes) as warninfo:
-                    warnings.warn("runtime", RuntimeWarning)
-                    warnings.warn("import", ImportWarning)
+        with pytest.raises(pytest.fail.Exception) as excinfo:
+            with pytest.warns(warning_classes) as warninfo:
+                warnings.warn("runtime", RuntimeWarning)
+                warnings.warn("import", ImportWarning)
 
         messages = [each.message for each in warninfo]
         expected_str = (
             f"DID NOT WARN. No warnings of type {warning_classes} were emitted.\n"
-            f" Emitted warnings: {messages}."
+            f"The list of emitted warnings is: {messages}."
         )
 
         assert str(excinfo.value) == expected_str
@@ -353,9 +312,17 @@ class TestWarns:
         assert str(record[0].message) == "user"
         assert str(record[1].message) == "runtime"
 
-    def test_record_only_none_type_error(self) -> None:
-        with pytest.raises(TypeError):
-            pytest.warns(None)  # type: ignore[call-overload]
+    def test_record_only_none_deprecated_warn(self) -> None:
+        # This should become an error when WARNS_NONE_ARG is removed in Pytest 8.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with pytest.warns(None) as record:  # type: ignore[call-overload]
+                warnings.warn("user", UserWarning)
+                warnings.warn("runtime", RuntimeWarning)
+
+            assert len(record) == 2
+            assert str(record[0].message) == "user"
+            assert str(record[1].message) == "runtime"
 
     def test_record_by_subclass(self) -> None:
         with pytest.warns(Warning) as record:
@@ -400,60 +367,25 @@ class TestWarns:
         with pytest.warns(UserWarning, match=r"must be \d+$"):
             warnings.warn("value must be 42", UserWarning)
 
-        with pytest.warns():
-            with pytest.raises(pytest.fail.Exception):
-                with pytest.warns(UserWarning, match=r"must be \d+$"):
-                    warnings.warn("this is not here", UserWarning)
+        with pytest.raises(pytest.fail.Exception):
+            with pytest.warns(UserWarning, match=r"must be \d+$"):
+                warnings.warn("this is not here", UserWarning)
 
-        with pytest.warns():
-            with pytest.raises(pytest.fail.Exception):
-                with pytest.warns(FutureWarning, match=r"must be \d+$"):
-                    warnings.warn("value must be 42", UserWarning)
+        with pytest.raises(pytest.fail.Exception):
+            with pytest.warns(FutureWarning, match=r"must be \d+$"):
+                warnings.warn("value must be 42", UserWarning)
 
     def test_one_from_multiple_warns(self) -> None:
-        with pytest.warns():
-            with pytest.raises(
-                pytest.fail.Exception, match="Regex pattern did not match"
-            ):
-                with pytest.warns(UserWarning, match=r"aaa"):
-                    with pytest.warns(UserWarning, match=r"aaa"):
-                        warnings.warn("cccccccccc", UserWarning)
-                        warnings.warn("bbbbbbbbbb", UserWarning)
-                        warnings.warn("aaaaaaaaaa", UserWarning)
+        with pytest.warns(UserWarning, match=r"aaa"):
+            warnings.warn("cccccccccc", UserWarning)
+            warnings.warn("bbbbbbbbbb", UserWarning)
+            warnings.warn("aaaaaaaaaa", UserWarning)
 
     def test_none_of_multiple_warns(self) -> None:
-        with pytest.warns():
-            with pytest.raises(
-                pytest.fail.Exception, match="Regex pattern did not match"
-            ):
-                with pytest.warns(UserWarning, match=r"aaa"):
-                    warnings.warn("bbbbbbbbbb", UserWarning)
-                    warnings.warn("cccccccccc", UserWarning)
-
-    def test_warns_match_failure_message_detail(self) -> None:
-        with pytest.warns():
-            with pytest.raises(pytest.fail.Exception) as excinfo:
-                with pytest.warns(UserWarning, match=r"must be \d+$"):
-                    warnings.warn("this is not here", UserWarning)
-        msg = str(excinfo.value)
-        assert "Regex pattern did not match" in msg
-        assert "this is not here" in msg
-        assert "DID NOT WARN" not in msg
-
-    def test_warns_match_re_escape_hint(self) -> None:
-        with pytest.warns():
-            with pytest.raises(pytest.fail.Exception) as excinfo:
-                with pytest.warns(UserWarning, match="foo (bar)"):
-                    warnings.warn("foo (bar)", UserWarning)
-        assert "re.escape()" in str(excinfo.value)
-
-    def test_warns_match_re_escape_hint_no_false_positive(self) -> None:
-        with pytest.warns():
-            with pytest.raises(pytest.fail.Exception) as excinfo:
-                with pytest.warns(DeprecationWarning, match="foo (bar)"):
-                    warnings.warn("some deprecation msg", DeprecationWarning)
-                    warnings.warn("foo (bar)", UserWarning)
-        assert "re.escape()" not in str(excinfo.value)
+        with pytest.raises(pytest.fail.Exception):
+            with pytest.warns(UserWarning, match=r"aaa"):
+                warnings.warn("bbbbbbbbbb", UserWarning)
+                warnings.warn("cccccccccc", UserWarning)
 
     @pytest.mark.filterwarnings("ignore")
     def test_can_capture_previously_warned(self) -> None:
@@ -471,185 +403,3 @@ class TestWarns:
             with pytest.warns(UserWarning, foo="bar"):  # type: ignore
                 pass
         assert "Unexpected keyword arguments" in str(excinfo.value)
-
-    def test_re_emit_single(self) -> None:
-        with pytest.warns(DeprecationWarning):
-            with pytest.warns(UserWarning):
-                warnings.warn("user warning", UserWarning)
-                warnings.warn("some deprecation warning", DeprecationWarning)
-
-    def test_re_emit_multiple(self) -> None:
-        with pytest.warns(UserWarning):
-            warnings.warn("first warning", UserWarning)
-            warnings.warn("second warning", UserWarning)
-
-    def test_re_emit_match_single(self) -> None:
-        with pytest.warns(DeprecationWarning):
-            with pytest.warns(UserWarning, match="user warning"):
-                warnings.warn("user warning", UserWarning)
-                warnings.warn("some deprecation warning", DeprecationWarning)
-
-    def test_re_emit_match_multiple(self) -> None:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")  # if anything is re-emitted
-            with pytest.warns(UserWarning, match="user warning"):
-                warnings.warn("first user warning", UserWarning)
-                warnings.warn("second user warning", UserWarning)
-
-    def test_re_emit_non_match_single(self) -> None:
-        with pytest.warns(UserWarning, match="v2 warning"):
-            with pytest.warns(UserWarning, match="v1 warning"):
-                warnings.warn("v1 warning", UserWarning)
-                warnings.warn("non-matching v2 warning", UserWarning)
-
-    def test_re_emit_filename_derived_module(self) -> None:
-        """Regression test for #11933.
-
-        Re-emitted warnings were attributed to the ``warnings`` module rather
-        than the location the warning was originally emitted from, so
-        ``module``-based warning filters were applied to the wrong warnings.
-        """
-        # When no `module` is passed to `warn_explicit`, it derives one from
-        # the filename by stripping the ".py" suffix.
-        derived_module = re.escape(
-            sys._getframe().f_code.co_filename.removesuffix(".py")
-        )
-        with warnings.catch_warnings():
-            # Must not match the re-emitted warning below; before the fix it
-            # did, because the warning was attributed to the `warnings` module.
-            warnings.filterwarnings("ignore", module="warnings")
-            # Must match the re-emitted warning.
-            warnings.filterwarnings(
-                "error", category=DeprecationWarning, module=derived_module
-            )
-            with pytest.raises(DeprecationWarning, match="unmatched"):
-                with pytest.warns(UserWarning, match="user warning"):
-                    warnings.warn("user warning", UserWarning)
-                    warnings.warn("unmatched", DeprecationWarning)
-
-    def test_catch_warning_within_raise(self) -> None:
-        # warns-in-raises works since https://github.com/pytest-dev/pytest/pull/11129
-        with pytest.raises(ValueError, match="some exception"):
-            with pytest.warns(FutureWarning, match="some warning"):
-                warnings.warn("some warning", category=FutureWarning)
-                raise ValueError("some exception")
-        # and raises-in-warns has always worked but we'll check for symmetry.
-        with pytest.warns(FutureWarning, match="some warning"):
-            with pytest.raises(ValueError, match="some exception"):
-                warnings.warn("some warning", category=FutureWarning)
-                raise ValueError("some exception")
-
-    def test_skip_within_warns(self, pytester: Pytester) -> None:
-        """Regression test for #11907."""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            def test_it():
-                with pytest.warns(Warning):
-                    pytest.skip("this is OK")
-            """,
-        )
-
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.OK
-        result.assert_outcomes(skipped=1)
-
-    def test_fail_within_warns(self, pytester: Pytester) -> None:
-        """Regression test for #11907."""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            def test_it():
-                with pytest.warns(Warning):
-                    pytest.fail("BOOM")
-            """,
-        )
-
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.TESTS_FAILED
-        result.assert_outcomes(failed=1)
-        assert "DID NOT WARN" not in str(result.stdout)
-
-    def test_exit_within_warns(self, pytester: Pytester) -> None:
-        """Regression test for #11907."""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            def test_it():
-                with pytest.warns(Warning):
-                    pytest.exit()
-            """,
-        )
-
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.INTERRUPTED
-        result.assert_outcomes()
-
-    def test_keyboard_interrupt_within_warns(self, pytester: Pytester) -> None:
-        """Regression test for #11907."""
-        pytester.makepyfile(
-            """
-            import pytest
-
-            def test_it():
-                with pytest.warns(Warning):
-                    raise KeyboardInterrupt()
-            """,
-        )
-
-        result = pytester.runpytest_subprocess()
-        assert result.ret == ExitCode.INTERRUPTED
-        result.assert_outcomes()
-
-
-def test_raise_type_error_on_invalid_warning() -> None:
-    """Check pytest.warns validates warning messages are strings (#10865) or
-    Warning instances (#11959)."""
-    with pytest.raises(TypeError, match="Warning must be str or Warning"):
-        with pytest.warns(UserWarning):
-            warnings.warn(1)  # type: ignore
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        pytest.param("Warning", id="str"),
-        pytest.param(UserWarning(), id="UserWarning"),
-        pytest.param(Warning(), id="Warning"),
-    ],
-)
-def test_no_raise_type_error_on_valid_warning(message: str | Warning) -> None:
-    """Check pytest.warns validates warning messages are strings (#10865) or
-    Warning instances (#11959)."""
-    with pytest.warns(Warning):
-        warnings.warn(message)
-
-
-@pytest.mark.skipif(
-    hasattr(sys, "pypy_version_info"),
-    reason="Not for pypy",
-)
-def test_raise_type_error_on_invalid_warning_message_cpython() -> None:
-    # Check that we get the same behavior with the stdlib, at least if filtering
-    # (see https://github.com/python/cpython/issues/103577 for details)
-    with pytest.raises(TypeError):
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", "test")
-            warnings.warn(1)  # type: ignore
-
-
-def test_multiple_arg_custom_warning() -> None:
-    """Test for issue #11906."""
-
-    class CustomWarning(UserWarning):
-        def __init__(self, a, b):
-            pass
-
-    with pytest.warns(CustomWarning):
-        with pytest.raises(pytest.fail.Exception, match="Regex pattern did not match"):
-            with pytest.warns(CustomWarning, match="not gonna match"):
-                a, b = 1, 2
-                warnings.warn(CustomWarning(a, b))

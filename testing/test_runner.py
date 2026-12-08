@@ -1,29 +1,23 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-from functools import partial
 import inspect
 import os
-from pathlib import Path
 import sys
 import types
-from typing import cast
+from pathlib import Path
+from typing import Dict
+from typing import List
+from typing import Tuple
+from typing import Type
 
+import pytest
 from _pytest import outcomes
 from _pytest import reports
 from _pytest import runner
-from _pytest import timing
 from _pytest._code import ExceptionInfo
 from _pytest._code.code import ExceptionChainRepr
 from _pytest.config import ExitCode
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.outcomes import OutcomeException
 from _pytest.pytester import Pytester
-import pytest
-
-
-if sys.version_info < (3, 11):
-    from exceptiongroup import ExceptionGroup
 
 
 class TestSetupState:
@@ -83,6 +77,8 @@ class TestSetupState:
         assert r == ["fin3", "fin1"]
 
     def test_teardown_multiple_fail(self, pytester: Pytester) -> None:
+        # Ensure the first exception is the one which is re-raised.
+        # Ideally both would be reported however.
         def fin1():
             raise Exception("oops1")
 
@@ -94,14 +90,9 @@ class TestSetupState:
         ss.setup(item)
         ss.addfinalizer(fin1, item)
         ss.addfinalizer(fin2, item)
-        with pytest.raises(ExceptionGroup) as err:
+        with pytest.raises(Exception) as err:
             ss.teardown_exact(None)
-
-        # Note that finalizers are run LIFO, but because FIFO is more intuitive for
-        # users we reverse the order of messages, and see the error from fin1 first.
-        err1, err2 = err.value.exceptions
-        assert err1.args == ("oops1",)
-        assert err2.args == ("oops2",)
+        assert err.value.args == ("oops2",)
 
     def test_teardown_multiple_scopes_one_fails(self, pytester: Pytester) -> None:
         module_teardown = []
@@ -121,62 +112,6 @@ class TestSetupState:
         with pytest.raises(Exception, match="oops1"):
             ss.teardown_exact(None)
         assert module_teardown == ["fin_module"]
-
-    def test_teardown_multiple_scopes_several_fail(self, pytester) -> None:
-        def raiser(exc):
-            raise exc
-
-        item = pytester.getitem("def test_func(): pass")
-        mod = item.listchain()[-2]
-        ss = item.session._setupstate
-        ss.setup(item)
-        ss.addfinalizer(partial(raiser, KeyError("from module scope")), mod)
-        ss.addfinalizer(partial(raiser, TypeError("from function scope 1")), item)
-        ss.addfinalizer(partial(raiser, ValueError("from function scope 2")), item)
-
-        with pytest.raises(ExceptionGroup, match="errors during test teardown") as e:
-            ss.teardown_exact(None)
-        mod, func = e.value.exceptions
-        assert isinstance(mod, KeyError)
-        assert isinstance(func.exceptions[0], TypeError)
-        assert isinstance(func.exceptions[1], ValueError)
-
-    def test_cached_exception_doesnt_get_longer(self, pytester: Pytester) -> None:
-        """Regression test for #12204 (the "BTW" case)."""
-        pytester.makepyfile(test="")
-        # If the collector.setup() raises, all collected items error with this
-        # exception.
-        pytester.makeconftest(
-            """
-            import pytest
-
-            class MyItem(pytest.Item):
-                def runtest(self) -> None: pass
-
-            class MyBadCollector(pytest.Collector):
-                def collect(self):
-                    return [
-                        MyItem.from_parent(self, name="one"),
-                        MyItem.from_parent(self, name="two"),
-                        MyItem.from_parent(self, name="three"),
-                    ]
-
-                def setup(self):
-                    1 / 0
-
-            def pytest_collect_file(file_path, parent):
-                if file_path.name == "test.py":
-                    return MyBadCollector.from_parent(parent, name='bad')
-            """
-        )
-
-        result = pytester.runpytest_inprocess("--tb=native")
-        assert result.ret == ExitCode.TESTS_FAILED
-        failures = result.reprec.getfailures()  # type: ignore[attr-defined]
-        assert len(failures) == 3
-        lines1 = failures[1].longrepr.reprtraceback.reprentries[0].lines
-        lines2 = failures[2].longrepr.reprtraceback.reprentries[0].lines
-        assert len(lines1) == len(lines2)
 
 
 class BaseFunctionalTests:
@@ -445,7 +380,7 @@ class BaseFunctionalTests:
         # assert rep.outcome.when == "setup"
         # assert rep.outcome.where.lineno == 3
         # assert rep.outcome.where.path.basename == "test_func.py"
-        # assert isinstance(rep.failed.failurerepr, PythonFailureRepr)
+        # assert instanace(rep.failed.failurerepr, PythonFailureRepr)
 
     def test_systemexit_does_not_bail_out(self, pytester: Pytester) -> None:
         try:
@@ -496,37 +431,6 @@ class TestExecutionNonForked(BaseFunctionalTests):
         else:
             assert False, "did not raise"
 
-    def test_keyboardinterrupt_clears_request_and_funcargs(
-        self, pytester: Pytester
-    ) -> None:
-        """Ensure that an item's fixtures are cleared quickly even if exiting
-        early due to a keyboard interrupt (#13626)."""
-        item = pytester.getitem(
-            """
-            import pytest
-
-            @pytest.fixture
-            def resource():
-                return object()
-
-            def test_func(resource):
-                raise KeyboardInterrupt("fake")
-        """
-        )
-        assert isinstance(item, pytest.Function)
-        assert item._request
-        assert item.funcargs == {}
-
-        try:
-            runner.runtestprotocol(item, log=False)
-        except KeyboardInterrupt:
-            pass
-        else:
-            assert False, "did not raise"
-
-        assert not cast(object, item._request)
-        assert not item.funcargs
-
 
 class TestSessionReports:
     def test_collect_result(self, pytester: Pytester) -> None:
@@ -543,7 +447,6 @@ class TestSessionReports:
         assert not rep.skipped
         assert rep.passed
         locinfo = rep.location
-        assert locinfo is not None
         assert locinfo[0] == col.path.name
         assert not locinfo[1]
         assert locinfo[2] == col.path.name
@@ -553,7 +456,7 @@ class TestSessionReports:
         assert res[1].name == "TestClass"
 
 
-reporttypes: list[type[reports.BaseReport]] = [
+reporttypes: List[Type[reports.BaseReport]] = [
     reports.BaseReport,
     reports.TestReport,
     reports.CollectReport,
@@ -563,13 +466,9 @@ reporttypes: list[type[reports.BaseReport]] = [
 @pytest.mark.parametrize(
     "reporttype", reporttypes, ids=[x.__name__ for x in reporttypes]
 )
-def test_report_extra_parameters(reporttype: type[reports.BaseReport]) -> None:
+def test_report_extra_parameters(reporttype: Type[reports.BaseReport]) -> None:
     args = list(inspect.signature(reporttype.__init__).parameters.keys())[1:]
-    basekw: dict[str, object] = {arg: [] for arg in args}
-    # nodeid must be a real string (unlike the other placeholder args here) --
-    # it's parsed into a structured NodeId internally.
-    if "nodeid" in basekw:
-        basekw["nodeid"] = ""
+    basekw: Dict[str, List[object]] = dict.fromkeys(args, [])
     report = reporttype(newthing=1, **basekw)
     assert report.newthing == 1
 
@@ -598,26 +497,6 @@ def test_callinfo() -> None:
     assert "\n" not in repr(ci3)
 
 
-def test_callinfo_timing(mock_timing) -> None:
-    instant = timing.Instant()
-    timing.sleep(3)
-    duration = instant.elapsed()
-    ci = runner.CallInfo[None](None, None, duration, "call", _ispytest=True)
-    assert ci.start == duration.start.time
-    assert ci.stop == duration.stop.time
-    assert ci.duration == duration.seconds == 3
-
-
-def test_callinfo_timing_setters() -> None:
-    """Plugins assign the timing attributes."""
-    ci = runner.CallInfo[None](None, None, timing.UNMEASURED, "call", _ispytest=True)
-
-    ci.start = 20.0
-    ci.stop = 30.0
-    ci.duration = 9.5
-    assert (ci.start, ci.stop, ci.duration) == (20.0, 30.0, 9.5)
-
-
 # design question: do we want general hooks in python files?
 # then something like the following functional tests makes sense
 
@@ -636,10 +515,10 @@ def test_runtest_in_module_ordering(pytester: Pytester) -> None:
             @pytest.fixture
             def mylist(self, request):
                 return request.function.mylist
-            @pytest.hookimpl(wrapper=True)
+            @pytest.hookimpl(hookwrapper=True)
             def pytest_runtest_call(self, item):
                 try:
-                    yield
+                    (yield).get_result()
                 except ValueError:
                     pass
             def test_hello1(self, mylist):
@@ -836,10 +715,8 @@ def test_importorskip(monkeypatch) -> None:
         # check that importorskip reports the actual call
         # in this test the test_runner.py file
         assert path.stem == "test_runner"
-        with pytest.raises(SyntaxError):
-            pytest.importorskip("x y z")
-        with pytest.raises(SyntaxError):
-            pytest.importorskip("x=y")
+        pytest.raises(SyntaxError, pytest.importorskip, "x y z")
+        pytest.raises(SyntaxError, pytest.importorskip, "x=y")
         mod = types.ModuleType("hello123")
         mod.__version__ = "1.3"  # type: ignore
         monkeypatch.setitem(sys.modules, "hello123", mod)
@@ -854,49 +731,6 @@ def test_importorskip(monkeypatch) -> None:
 def test_importorskip_imports_last_module_part() -> None:
     ospath = pytest.importorskip("os.path")
     assert os.path == ospath
-
-
-class TestImportOrSkipExcType:
-    """Tests for importorskip's exc_type behavior."""
-
-    def test_module_not_found_skips_by_default(self) -> None:
-        with pytest.raises(pytest.skip.Exception):
-            pytest.importorskip(
-                "TestImportOrSkipExcType_test_module_not_found_skips_without_warning"
-            )
-
-    def test_import_error_is_propagated_by_default(self, pytester: Pytester) -> None:
-        fn = pytester.makepyfile("raise ImportError('some specific problem')")
-        pytester.syspathinsert()
-
-        with pytest.raises(ImportError, match="some specific problem"):
-            pytest.importorskip(fn.stem)
-
-    def test_import_error_can_be_captured_explicitly(self, pytester: Pytester) -> None:
-        fn = pytester.makepyfile("raise ImportError('some specific problem')")
-        pytester.syspathinsert()
-
-        with pytest.raises(pytest.skip.Exception):
-            pytest.importorskip(fn.stem, exc_type=ImportError)
-
-    def test_import_error_integration(self, pytester: Pytester) -> None:
-        pytester.makepyfile(
-            """
-            import pytest
-            def test_foo():
-                pytest.importorskip("warning_integration_module")
-            """
-        )
-        pytester.makepyfile(
-            warning_integration_module="""
-                raise ImportError("required library foobar not compiled properly")
-            """
-        )
-        result = pytester.runpytest()
-        result.stdout.fnmatch_lines(
-            ["*ImportError: required library foobar not compiled properly*"]
-        )
-        result.assert_outcomes(failed=1)
 
 
 def test_importorskip_dev_module(monkeypatch) -> None:
@@ -965,12 +799,12 @@ def test_unicode_in_longrepr(pytester: Pytester) -> None:
     pytester.makeconftest(
         """\
         import pytest
-        @pytest.hookimpl(wrapper=True)
+        @pytest.hookimpl(hookwrapper=True)
         def pytest_runtest_makereport():
-            rep = yield
+            outcome = yield
+            rep = outcome.get_result()
             if rep.when == "call":
                 rep.longrepr = 'ä'
-            return rep
         """
     )
     pytester.makepyfile(
@@ -1046,7 +880,6 @@ def test_makereport_getsource_dynamic_code(
 def test_store_except_info_on_error() -> None:
     """Test that upon test failure, the exception info is stored on
     sys.last_traceback and friends."""
-
     # Simulate item that might raise a specific exception, depending on `raise_error` class var
     class ItemMightRaise:
         nodeid = "item_that_raises"
@@ -1063,9 +896,6 @@ def test_store_except_info_on_error() -> None:
     # Check that exception info is stored on sys
     assert sys.last_type is IndexError
     assert isinstance(sys.last_value, IndexError)
-    if sys.version_info >= (3, 12, 0):
-        assert isinstance(sys.last_exc, IndexError)  # type:ignore[attr-defined]
-
     assert sys.last_value.args[0] == "TEST"
     assert sys.last_traceback
 
@@ -1074,13 +904,11 @@ def test_store_except_info_on_error() -> None:
     runner.pytest_runtest_call(ItemMightRaise())  # type: ignore[arg-type]
     assert not hasattr(sys, "last_type")
     assert not hasattr(sys, "last_value")
-    if sys.version_info >= (3, 12, 0):
-        assert not hasattr(sys, "last_exc")
     assert not hasattr(sys, "last_traceback")
 
 
 def test_current_test_env_var(pytester: Pytester, monkeypatch: MonkeyPatch) -> None:
-    pytest_current_test_vars: list[tuple[str, str]] = []
+    pytest_current_test_vars: List[Tuple[str, str]] = []
     monkeypatch.setattr(
         sys, "pytest_current_test_vars", pytest_current_test_vars, raising=False
     )
@@ -1150,7 +978,7 @@ class TestReportContents:
         )
         rec = pytester.inline_run()
         calls = rec.getcalls("pytest_collectreport")
-        _, call, _ = calls
+        _, call = calls
         assert isinstance(call.report.longrepr, tuple)
         assert "Skipped" in call.report.longreprtext
 
@@ -1231,70 +1059,3 @@ def test_outcome_exception_bad_msg() -> None:
     with pytest.raises(TypeError) as excinfo:
         OutcomeException(func)  # type: ignore
     assert str(excinfo.value) == expected
-
-
-def test_pytest_version_env_var(pytester: Pytester, monkeypatch: MonkeyPatch) -> None:
-    monkeypatch.setenv("PYTEST_VERSION", "old version")
-    pytester.makepyfile(
-        """
-        import pytest
-        import os
-
-
-        def test():
-            assert os.environ.get("PYTEST_VERSION") == pytest.__version__
-    """
-    )
-    result = pytester.runpytest_inprocess()
-    assert result.ret == ExitCode.OK
-    assert os.environ["PYTEST_VERSION"] == "old version"
-
-
-def test_teardown_session_failed(pytester: Pytester) -> None:
-    """Test that higher-scoped fixture teardowns run in the context of the last
-    item after the test session bails early due to --maxfail.
-
-    Regression test for #11706.
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture(scope="module")
-        def baz():
-            yield
-            pytest.fail("This is a failing teardown")
-
-        def test_foo(baz):
-            pytest.fail("This is a failing test")
-
-        def test_bar(): pass
-        """
-    )
-    result = pytester.runpytest("--maxfail=1")
-    result.assert_outcomes(failed=1, errors=1)
-
-
-def test_teardown_session_stopped(pytester: Pytester) -> None:
-    """Test that higher-scoped fixture teardowns run in the context of the last
-    item after the test session bails early due to --stepwise.
-
-    Regression test for #11706.
-    """
-    pytester.makepyfile(
-        """
-        import pytest
-
-        @pytest.fixture(scope="module")
-        def baz():
-            yield
-            pytest.fail("This is a failing teardown")
-
-        def test_foo(baz):
-            pytest.fail("This is a failing test")
-
-        def test_bar(): pass
-        """
-    )
-    result = pytester.runpytest("--stepwise")
-    result.assert_outcomes(failed=1, errors=1)

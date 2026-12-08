@@ -4,10 +4,10 @@
 How to invoke pytest
 ==========================================
 
-..  seealso:: :ref:`Complete pytest command-line flags reference <command-line-flags>`
+..  seealso:: :ref:`Complete pytest command-line flag reference <command-line-flags>`
 
 In general, pytest is invoked with the command ``pytest`` (see below for :ref:`other ways to invoke pytest
-<invoke-other>`). This will execute all tests in all files whose names follow the form ``test_*.py`` or ``*_test.py``
+<invoke-other>`). This will execute all tests in all files whose names follow the form ``test_*.py`` or ``\*_test.py``
 in the current directory and its subdirectories. More generally, pytest follows :ref:`standard test discovery rules
 <test discovery>`.
 
@@ -17,8 +17,7 @@ in the current directory and its subdirectories. More generally, pytest follows 
 Specifying which tests to run
 ------------------------------
 
-Pytest supports several ways to run and select tests from the command-line or from a file
-(see below for :ref:`reading arguments from file <args-from-file>`).
+Pytest supports several ways to run and select tests from the command-line.
 
 **Run tests in a module**
 
@@ -36,60 +35,39 @@ Pytest supports several ways to run and select tests from the command-line or fr
 
 .. code-block:: bash
 
-    pytest -k 'MyClass and not method'
+    pytest -k "MyClass and not method"
 
-This will run tests whose *keywords* match the given expression (case-insensitive).
-A test's keywords are its own name, the names of the file and class it is in, the names of
-its markers, and :ref:`a few more <keyword expressions>`.
+This will run tests which contain names that match the given *string expression* (case-insensitive),
+which can include Python operators that use filenames, class names and function names as variables.
 The example above will run ``TestMyClass.test_something``  but not ``TestMyClass.test_method_simple``.
-Use ``""`` instead of ``''`` in expression when running this on Windows
 
 .. _nodeids:
 
-**Run tests by collection arguments**
+**Run tests by node ids**
 
-Pass the module filename relative to the working directory, followed by specifiers like the class name and function name
-separated by ``::`` characters, and parameters from parameterization enclosed in ``[]``.
+Each collected test is assigned a unique ``nodeid`` which consist of the module filename followed
+by specifiers like class names, function names and parameters from parametrization, separated by ``::`` characters.
 
 To run a specific test within a module:
 
 .. code-block:: bash
 
-    pytest tests/test_mod.py::test_func
+    pytest test_mod.py::test_func
 
-To run all tests in a class:
 
-.. code-block:: bash
-
-    pytest tests/test_mod.py::TestClass
-
-Specifying a specific test method:
+Another example specifying a test method in the command line:
 
 .. code-block:: bash
 
-    pytest tests/test_mod.py::TestClass::test_method
-
-Specifying a specific parametrization of a test:
-
-.. code-block:: bash
-
-    pytest tests/test_mod.py::test_func[x1,y2]
+    pytest test_mod.py::TestClass::test_method
 
 **Run tests by marker expressions**
-
-To run all tests which are decorated with the ``@pytest.mark.slow`` decorator:
 
 .. code-block:: bash
 
     pytest -m slow
 
-
-To run all tests which are decorated with the annotated ``@pytest.mark.slow(phase=1)`` decorator,
-with the ``phase`` keyword argument set to ``1``:
-
-.. code-block:: bash
-
-    pytest -m "slow(phase=1)"
+Will run all tests which are decorated with the ``@pytest.mark.slow`` decorator.
 
 For more information see :ref:`marks <mark>`.
 
@@ -101,28 +79,6 @@ For more information see :ref:`marks <mark>`.
 
 This will import ``pkg.testing`` and use its filesystem location to find and run tests from.
 
-.. _args-from-file:
-
-**Read arguments from file**
-
-.. versionadded:: 8.2
-
-All of the above can be read from a file using the ``@`` prefix:
-
-.. code-block:: bash
-
-    pytest @tests_to_run.txt
-
-where ``tests_to_run.txt`` contains an entry per line, e.g.:
-
-.. code-block:: text
-
-    tests/test_file.py
-    tests/test_mod.py::test_func[x1,y2]
-    tests/test_mod.py::TestClass
-    -m slow
-
-This file can also be generated using ``pytest --collect-only -q`` and modified as needed.
 
 Getting help on version, option names, environment variables
 --------------------------------------------------------------
@@ -156,14 +112,14 @@ Managing loading of plugins
 Early loading plugins
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-You can early-load plugins (internal and external) explicitly in the command-line with the :option:`-p` option::
+You can early-load plugins (internal and external) explicitly in the command-line with the ``-p`` option::
 
     pytest -p mypluginmodule
 
 The option receives a ``name`` parameter, which can be:
 
 * A full module dotted name, for example ``myproject.plugins``. This dotted name must be importable.
-* The entry-point name of a plugin. This is the name passed to ``importlib`` when the plugin is
+* The entry-point name of a plugin. This is the name passed to ``setuptools`` when the plugin is
   registered. For example to early-load the :pypi:`pytest-cov` plugin you can use::
 
     pytest -p pytest_cov
@@ -172,7 +128,7 @@ The option receives a ``name`` parameter, which can be:
 Disabling plugins
 ~~~~~~~~~~~~~~~~~~
 
-To disable loading specific plugins at invocation time, use the :option:`-p` option
+To disable loading specific plugins at invocation time, use the ``-p`` option
 together with the prefix ``no:``.
 
 Example: to disable loading the plugin ``doctest``, which is responsible for
@@ -216,8 +172,7 @@ You can invoke ``pytest`` from Python code directly:
 
 this acts as if you would call "pytest" from the command line.
 It will not raise :class:`SystemExit` but return the :ref:`exit code <exit-codes>` instead.
-If you don't pass it any arguments, ``main`` reads the arguments from the command line arguments of the process (:data:`sys.argv`), which may be undesirable.
-You can pass in options and arguments explicitly:
+You can pass in options and arguments:
 
 .. code-block:: python
 

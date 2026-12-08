@@ -1,13 +1,9 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
-from _pytest.monkeypatch import MonkeyPatch
 import pytest
-
+from _pytest.monkeypatch import MonkeyPatch
 
 # Test for _argcomplete but not specific for any application.
 
@@ -95,5 +91,5 @@ class TestArgComplete:
 
         ffc = FastFilesCompleter()
         fc = FilesCompleter()
-        for x in ["/usr/"]:
+        for x in "/usr/".split():
             assert not equal_with_bash(x, ffc, fc, out=sys.stdout)

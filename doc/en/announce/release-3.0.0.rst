@@ -39,7 +39,7 @@ Thanks to all who contributed to this release, among them:
     Dmitry Dygalo
     Edoardo Batini
     Eli Boyarski
-    Freya Bruhin
+    Florian Bruhin
     Floris Bruynooghe
     Greg Price
     Guyzmo

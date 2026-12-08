@@ -16,7 +16,6 @@ Core pytest functionality
    fixtures
    mark
    parametrize
-   subtests
    tmp_path
    monkeypatch
    doctest
@@ -53,6 +52,7 @@ pytest and other test systems
 
    existingtestsuite
    unittest
+   nose
    xunit_setup
 
 pytest development environment

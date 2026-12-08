@@ -1,23 +1,14 @@
-from __future__ import annotations
-
-from collections.abc import Generator
-from collections.abc import Sequence
-from enum import auto
-from enum import Enum
-import errno
 import os
-from pathlib import Path
 import shutil
-from typing import Any
-from unittest.mock import mock_open
+from pathlib import Path
+from typing import Generator
+from typing import List
 
-from _pytest.compat import assert_never
+import pytest
 from _pytest.config import ExitCode
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pytester import Pytester
 from _pytest.tmpdir import TempPathFactory
-import pytest
-
 
 pytest_plugins = ("pytester",)
 
@@ -33,105 +24,28 @@ class TestNewAPI:
         p = config.cache.mkdir("name")
         assert p.is_dir()
 
-    def test_config_cache_mkdir_escape(self, pytester: Pytester) -> None:
-        """`..` is a single path part, so it passes the separator check."""
-        pytester.makeini("[pytest]")
-        config = pytester.parseconfigure()
-        assert config.cache is not None
-        with pytest.raises(ValueError):
-            config.cache.mkdir("..")
-
-    @pytest.mark.parametrize(
-        "key",
-        [
-            "../escaped",
-            "plugin/../../escaped",
-            "/absolute/escaped",
-            "//absolute/escaped",
-        ],
-    )
-    def test_cache_key_escape(self, pytester: Pytester, key: str) -> None:
-        """Keys must not resolve outside the cache's values directory."""
-        pytester.makeini("[pytest]")
-        config = pytester.parseconfigure()
-        assert config.cache is not None
-        with pytest.raises(ValueError):
-            config.cache.set(key, 1)
-        with pytest.raises(ValueError):
-            config.cache.get(key, None)
-
-    def test_cache_key_normalized(self, pytester: Pytester) -> None:
-        """A `..` that cancels out within the values directory is fine."""
-        pytester.makeini("[pytest]")
-        config = pytester.parseconfigure()
-        assert config.cache is not None
-        config.cache.set("plugin/sub/../value", 42)
-        assert config.cache.get("plugin/value", None) == 42
-
-    def test_cache_dir_permissions(self, pytester: Pytester) -> None:
-        """The .pytest_cache directory should have world-readable permissions
-        (depending on umask).
-
-        Regression test for #12308.
-        """
-        pytester.makeini("[pytest]")
-        config = pytester.parseconfigure()
-        assert config.cache is not None
-        p = config.cache.mkdir("name")
-        assert p.is_dir()
-        # Instead of messing with umask, make sure .pytest_cache has the same
-        # permissions as the default that `mkdir` gives `p`.
-        assert (p.parent.stat().st_mode & 0o777) == (p.stat().st_mode & 0o777)
-
     def test_config_cache_dataerror(self, pytester: Pytester) -> None:
         pytester.makeini("[pytest]")
         config = pytester.parseconfigure()
         assert config.cache is not None
         cache = config.cache
-        with pytest.raises(TypeError):
-            cache.set("key/name", cache)
+        pytest.raises(TypeError, lambda: cache.set("key/name", cache))
         config.cache.set("key/name", 0)
         config.cache._getvaluepath("key/name").write_bytes(b"123invalid")
         val = config.cache.get("key/name", -2)
         assert val == -2
 
     @pytest.mark.filterwarnings("ignore:could not create cache path")
-    def test_cache_writefail_cachefile_silent(self, pytester: Pytester) -> None:
+    def test_cache_writefail_cachfile_silent(self, pytester: Pytester) -> None:
         pytester.makeini("[pytest]")
-        pytester.path.joinpath(".pytest_cache").write_text(
-            "gone wrong", encoding="utf-8"
-        )
+        pytester.path.joinpath(".pytest_cache").write_text("gone wrong")
         config = pytester.parseconfigure()
         cache = config.cache
         assert cache is not None
         cache.set("test/broken", [])
-
-    @pytest.mark.parametrize("failure", ["open", "write", "close"])
-    def test_cache_writefail_warns(
-        self, pytester: Pytester, monkeypatch: MonkeyPatch, failure: str
-    ) -> None:
-        config = pytester.parseconfigure()
-        cache = config.cache
-        assert cache is not None
-        cache.set("test/broken", [])
-        mocked_open = mock_open()
-        failing_operation = {
-            "open": mocked_open,
-            "write": mocked_open.return_value.write,
-            "close": mocked_open.return_value.__exit__,
-        }[failure]
-        failing_operation.side_effect = OSError(errno.ENOSPC, "No space left on device")
-
-        with monkeypatch.context() as m:
-            m.setattr(Path, "open", mocked_open)
-            with pytest.warns(
-                pytest.PytestCacheWarning,
-                match="cache could not write path .*: .*No space left on device",
-            ):
-                cache.set("test/broken", [])
 
     @pytest.fixture
-    def unwritable_cache_dir(self, pytester: Pytester) -> Generator[Path]:
+    def unwritable_cache_dir(self, pytester: Pytester) -> Generator[Path, None, None]:
         cache_dir = pytester.path.joinpath(".pytest_cache")
         cache_dir.mkdir()
         mode = cache_dir.stat().st_mode
@@ -166,16 +80,16 @@ class TestNewAPI:
         pytester.makepyfile("def test_error(): raise Exception")
         result = pytester.runpytest()
         assert result.ret == 1
-        # warnings from nodeids and lastfailed
+        # warnings from nodeids, lastfailed, and stepwise
         result.stdout.fnmatch_lines(
             [
                 # Validate location/stacklevel of warning from cacheprovider.
                 "*= warnings summary =*",
                 "*/cacheprovider.py:*",
                 "  */cacheprovider.py:*: PytestCacheWarning: could not create cache path "
-                f"{unwritable_cache_dir}/v/cache/nodeids: *",
-                '    config.cache.set("cache/nodeids", sorted(str(n) for n in self.cached_nodeids))',
-                "*1 failed, 2 warnings in*",
+                f"{unwritable_cache_dir}/v/cache/nodeids",
+                '    config.cache.set("cache/nodeids", sorted(self.cached_nodeids))',
+                "*1 failed, 3 warnings in*",
             ]
         )
 
@@ -205,8 +119,7 @@ class TestNewAPI:
                 val = cache.get("some/thing", None)
                 assert val is None
                 cache.set("some/thing", [1])
-                with pytest.raises(TypeError):
-                    cache.get("some/thing")
+                pytest.raises(TypeError, lambda: cache.get("some/thing"))
                 val = cache.get("some/thing", [])
                 assert val == [1]
         """
@@ -218,10 +131,12 @@ class TestNewAPI:
     def test_custom_rel_cache_dir(self, pytester: Pytester) -> None:
         rel_cache_dir = os.path.join("custom_cache_dir", "subdir")
         pytester.makeini(
-            f"""
+            """
             [pytest]
-            cache_dir = {rel_cache_dir}
-        """
+            cache_dir = {cache_dir}
+        """.format(
+                cache_dir=rel_cache_dir
+            )
         )
         pytester.makepyfile(test_errored="def test_error():\n    assert False")
         pytester.runpytest()
@@ -233,10 +148,12 @@ class TestNewAPI:
         tmp = tmp_path_factory.mktemp("tmp")
         abs_cache_dir = tmp / "custom_cache_dir"
         pytester.makeini(
-            f"""
+            """
             [pytest]
-            cache_dir = {abs_cache_dir}
-        """
+            cache_dir = {cache_dir}
+        """.format(
+                cache_dir=abs_cache_dir
+            )
         )
         pytester.makepyfile(test_errored="def test_error():\n    assert False")
         pytester.runpytest()
@@ -250,17 +167,17 @@ class TestNewAPI:
             """
             [pytest]
             cache_dir = {cache_dir}
-        """.format(cache_dir="$env_var")
+        """.format(
+                cache_dir="$env_var"
+            )
         )
         pytester.makepyfile(test_errored="def test_error():\n    assert False")
         pytester.runpytest()
         assert pytester.path.joinpath("custom_cache_dir").is_dir()
 
 
-@pytest.mark.parametrize("env", ((), ("TOX_ENV_DIR", "mydir/tox-env")))
-def test_cache_reportheader(
-    env: Sequence[str], pytester: Pytester, monkeypatch: MonkeyPatch
-) -> None:
+@pytest.mark.parametrize("env", ((), ("TOX_ENV_DIR", "/tox_env_dir")))
+def test_cache_reportheader(env, pytester: Pytester, monkeypatch: MonkeyPatch) -> None:
     pytester.makepyfile("""def test_foo(): pass""")
     if env:
         monkeypatch.setenv(*env)
@@ -269,7 +186,7 @@ def test_cache_reportheader(
         monkeypatch.delenv("TOX_ENV_DIR", raising=False)
         expected = ".pytest_cache"
     result = pytester.runpytest("-v")
-    result.stdout.fnmatch_lines([f"cachedir: {expected}"])
+    result.stdout.fnmatch_lines(["cachedir: %s" % expected])
 
 
 def test_cache_reportheader_external_abspath(
@@ -281,10 +198,12 @@ def test_cache_reportheader_external_abspath(
 
     pytester.makepyfile("def test_hello(): pass")
     pytester.makeini(
-        f"""
+        """
     [pytest]
-    cache_dir = {external_cache}
-    """
+    cache_dir = {abscache}
+    """.format(
+            abscache=external_cache
+        )
     )
     result = pytester.runpytest("-v")
     result.stdout.fnmatch_lines([f"cachedir: {external_cache}"])
@@ -340,29 +259,6 @@ def test_cache_show(pytester: Pytester) -> None:
     assert "other/some" not in stdout
     assert "d/mydb/world" not in stdout
     assert result.ret == 0
-
-
-def test_cache_show_escaping_glob(pytester: Pytester) -> None:
-    """A glob with `..` must not reach outside the cache directory."""
-    pytester.makeconftest(
-        """
-        def pytest_configure(config):
-            config.cache.set("my/name", [1, 2, 3])
-            config.cache.mkdir("mydb").joinpath("hello").touch()
-    """
-    )
-    assert pytester.runpytest().ret == 5  # no tests executed
-    pytester.path.joinpath("secret.json").write_text(
-        '{"token": "s3cr3t"}', encoding="utf-8"
-    )
-
-    result = pytester.runpytest("--cache-show", "../../../secret.json")
-    assert result.ret == 0
-    stdout = result.stdout.str()
-    # the glob itself is echoed in the section headers, the contents are not.
-    assert "s3cr3t" not in stdout
-    assert "contains" not in stdout
-    assert "is a file of length" not in stdout
 
 
 class TestLastFailed:
@@ -524,13 +420,7 @@ class TestLastFailed:
         result = pytester.runpytest()
         result.stdout.fnmatch_lines(["*1 failed in*"])
 
-    @pytest.mark.parametrize("parent", ("directory", "package"))
-    def test_terminal_report_lastfailed(self, pytester: Pytester, parent: str) -> None:
-        if parent == "package":
-            pytester.makepyfile(
-                __init__="",
-            )
-
+    def test_terminal_report_lastfailed(self, pytester: Pytester) -> None:
         test_a = pytester.makepyfile(
             test_a="""
             def test_a1(): pass
@@ -604,6 +494,7 @@ class TestLastFailed:
     def test_lastfailed_collectfailure(
         self, pytester: Pytester, monkeypatch: MonkeyPatch
     ) -> None:
+
         pytester.makepyfile(
             test_maybe="""
             import os
@@ -615,7 +506,7 @@ class TestLastFailed:
         """
         )
 
-        def rlf(fail_import: int, fail_run: int) -> Any:
+        def rlf(fail_import, fail_run):
             monkeypatch.setenv("FAILIMPORT", str(fail_import))
             monkeypatch.setenv("FAILTEST", str(fail_run))
 
@@ -663,9 +554,7 @@ class TestLastFailed:
         """
         )
 
-        def rlf(
-            fail_import: int, fail_run: int, args: Sequence[str] = ()
-        ) -> tuple[Any, Any]:
+        def rlf(fail_import, fail_run, args=()):
             monkeypatch.setenv("FAILIMPORT", str(fail_import))
             monkeypatch.setenv("FAILTEST", str(fail_run))
 
@@ -680,7 +569,7 @@ class TestLastFailed:
         result.stdout.fnmatch_lines(["*3 passed*"])
 
         result, lastfailed = rlf(fail_import=1, fail_run=0)
-        assert sorted(lastfailed) == ["test_maybe.py", "test_maybe2.py"]
+        assert sorted(list(lastfailed)) == ["test_maybe.py", "test_maybe2.py"]
 
         result, lastfailed = rlf(fail_import=0, fail_run=0, args=("test_maybe2.py",))
         assert list(lastfailed) == ["test_maybe.py"]
@@ -749,11 +638,13 @@ class TestLastFailed:
         assert result.ret == 1
 
         pytester.makepyfile(
-            f"""
+            """
             import pytest
             @pytest.{mark}
             def test(): assert 0
-        """
+        """.format(
+                mark=mark
+            )
         )
         result = pytester.runpytest()
         assert result.ret == 0
@@ -779,7 +670,7 @@ class TestLastFailed:
         else:
             assert "rerun previous" in result.stdout.str()
 
-    def get_cached_last_failed(self, pytester: Pytester) -> list[str]:
+    def get_cached_last_failed(self, pytester: Pytester) -> List[str]:
         config = pytester.parseconfigure()
         assert config.cache is not None
         return sorted(config.cache.get("cache/lastfailed", {}))
@@ -958,33 +849,6 @@ class TestLastFailed:
             ]
         )
 
-    def test_lastfailed_skip_collection_with_nesting(self, pytester: Pytester) -> None:
-        """Check that file skipping works even when the file with failures is
-        nested at a different level of the collection tree."""
-        pytester.makepyfile(
-            **{
-                "test_1.py": """
-                    def test_1(): pass
-                """,
-                "pkg/__init__.py": "",
-                "pkg/test_2.py": """
-                    def test_2(): assert False
-                """,
-            }
-        )
-        # first run
-        result = pytester.runpytest()
-        result.stdout.fnmatch_lines(["collected 2 items", "*1 failed*1 passed*"])
-        # second run - test_1.py is skipped.
-        result = pytester.runpytest("--lf")
-        result.stdout.fnmatch_lines(
-            [
-                "collected 1 item",
-                "run-last-failure: rerun previous 1 failure (skipped 1 file)",
-                "*= 1 failed in *",
-            ]
-        )
-
     def test_lastfailed_with_known_failures_not_being_selected(
         self, pytester: Pytester
     ) -> None:
@@ -1038,10 +902,8 @@ class TestLastFailed:
                 "collected 1 item",
                 "run-last-failure: rerun previous 1 failure (skipped 1 file)",
                 "",
-                "<Dir *>",
-                "  <Dir pkg1>",
-                "    <Module test_1.py>",
-                "      <Function test_renamed>",
+                "<Module pkg1/test_1.py>",
+                "  <Function test_renamed>",
             ]
         )
 
@@ -1070,10 +932,8 @@ class TestLastFailed:
                 "*collected 1 item",
                 "run-last-failure: 1 known failures not in selected tests",
                 "",
-                "<Dir *>",
-                "  <Dir pkg1>",
-                "    <Module test_1.py>",
-                "      <Function test_pass>",
+                "<Module pkg1/test_1.py>",
+                "  <Function test_pass>",
             ],
             consecutive=True,
         )
@@ -1087,10 +947,8 @@ class TestLastFailed:
                 "collected 2 items / 1 deselected / 1 selected",
                 "run-last-failure: rerun previous 1 failure",
                 "",
-                "<Dir *>",
-                "  <Dir pkg1>",
-                "    <Module test_1.py>",
-                "      <Function test_fail>",
+                "<Module pkg1/test_1.py>",
+                "  <Function test_fail>",
                 "*= 1/2 tests collected (1 deselected) in *",
             ],
         )
@@ -1119,12 +977,10 @@ class TestLastFailed:
                 "collected 3 items / 1 deselected / 2 selected",
                 "run-last-failure: rerun previous 2 failures",
                 "",
-                "<Dir *>",
-                "  <Dir pkg1>",
-                "    <Module test_1.py>",
-                "      <Class TestFoo>",
-                "        <Function test_fail>",
-                "      <Function test_other>",
+                "<Module pkg1/test_1.py>",
+                "  <Class TestFoo>",
+                "    <Function test_fail>",
+                "  <Function test_other>",
                 "",
                 "*= 2/3 tests collected (1 deselected) in *",
             ],
@@ -1158,10 +1014,8 @@ class TestLastFailed:
                 "collected 1 item",
                 "run-last-failure: 1 known failures not in selected tests",
                 "",
-                "<Dir *>",
-                "  <Dir pkg1>",
-                "    <Module test_1.py>",
-                "      <Function test_pass>",
+                "<Module pkg1/test_1.py>",
+                "  <Function test_pass>",
                 "",
                 "*= 1 test collected in*",
             ],
@@ -1199,28 +1053,6 @@ class TestLastFailed:
         result = pytester.runpytest("--lf")
         result.assert_outcomes(failed=3)
 
-    def test_non_python_file_skipped(
-        self,
-        pytester: Pytester,
-        dummy_yaml_custom_test: None,
-    ) -> None:
-        pytester.makepyfile(
-            **{
-                "test_bad.py": """def test_bad(): assert False""",
-            },
-        )
-        result = pytester.runpytest()
-        result.stdout.fnmatch_lines(["collected 2 items", "* 1 failed, 1 passed in *"])
-
-        result = pytester.runpytest("--lf")
-        result.stdout.fnmatch_lines(
-            [
-                "collected 1 item",
-                "run-last-failure: rerun previous 1 failure (skipped 1 file)",
-                "* 1 failed in *",
-            ]
-        )
-
 
 class TestNewFirst:
     def test_newfirst_usecase(self, pytester: Pytester) -> None:
@@ -1248,9 +1080,7 @@ class TestNewFirst:
             ["*test_2/test_2.py::test_1 PASSED*", "*test_1/test_1.py::test_1 PASSED*"]
         )
 
-        p1.write_text(
-            "def test_1(): assert 1\ndef test_2(): assert 1\n", encoding="utf-8"
-        )
+        p1.write_text("def test_1(): assert 1\n" "def test_2(): assert 1\n")
         os.utime(p1, ns=(p1.stat().st_atime_ns, int(1e9)))
 
         result = pytester.runpytest("--nf", "--collect-only", "-q")
@@ -1323,8 +1153,7 @@ class TestNewFirst:
         p1.write_text(
             "import pytest\n"
             "@pytest.mark.parametrize('num', [1, 2, 3])\n"
-            "def test_1(num): assert num\n",
-            encoding="utf-8",
+            "def test_1(num): assert num\n"
         )
         os.utime(p1, ns=(p1.stat().st_atime_ns, int(1e9)))
 
@@ -1364,41 +1193,20 @@ class TestReadme:
         assert self.check_readme(pytester) is True
 
 
-class Action(Enum):
-    """Action to perform on the cache directory."""
-
-    MKDIR = auto()
-    SET = auto()
-
-
-@pytest.mark.parametrize("action", list(Action))
-def test_gitignore(
-    pytester: Pytester,
-    action: Action,
-) -> None:
+def test_gitignore(pytester: Pytester) -> None:
     """Ensure we automatically create .gitignore file in the pytest_cache directory (#3286)."""
     from _pytest.cacheprovider import Cache
 
     config = pytester.parseconfig()
     cache = Cache.for_config(config, _ispytest=True)
-    if action == Action.MKDIR:
-        cache.mkdir("foo")
-    elif action == Action.SET:
-        cache.set("foo", "bar")
-    else:
-        assert_never(action)
+    cache.set("foo", "bar")
     msg = "# Created by pytest automatically.\n*\n"
     gitignore_path = cache._cachedir.joinpath(".gitignore")
     assert gitignore_path.read_text(encoding="UTF-8") == msg
 
     # Does not overwrite existing/custom one.
-    gitignore_path.write_text("custom", encoding="utf-8")
-    if action == Action.MKDIR:
-        cache.mkdir("something")
-    elif action == Action.SET:
-        cache.set("something", "else")
-    else:
-        assert_never(action)
+    gitignore_path.write_text("custom")
+    cache.set("something", "else")
     assert gitignore_path.read_text(encoding="UTF-8") == "custom"
 
 
@@ -1434,48 +1242,10 @@ def test_does_not_create_boilerplate_in_existing_dirs(pytester: Pytester) -> Non
 def test_cachedir_tag(pytester: Pytester) -> None:
     """Ensure we automatically create CACHEDIR.TAG file in the pytest_cache directory (#4278)."""
     from _pytest.cacheprovider import Cache
-    from _pytest.cacheprovider import CACHEDIR_FILES
+    from _pytest.cacheprovider import CACHEDIR_TAG_CONTENT
 
     config = pytester.parseconfig()
     cache = Cache.for_config(config, _ispytest=True)
     cache.set("foo", "bar")
     cachedir_tag_path = cache._cachedir.joinpath("CACHEDIR.TAG")
-    assert cachedir_tag_path.read_bytes() == CACHEDIR_FILES["CACHEDIR.TAG"]
-
-
-def test_clioption_with_cacheshow_and_help(pytester: Pytester) -> None:
-    result = pytester.runpytest("--cache-show", "--help")
-    assert result.ret == 0
-
-
-def test_make_cachedir_cleans_up_on_base_exception(
-    tmp_path: Path,
-    monkeypatch: MonkeyPatch,
-) -> None:
-    """Ensure _make_cachedir cleans up the temp directory on BaseException.
-
-    When a BaseException (like KeyboardInterrupt) is raised during cache
-    directory creation, the temporary directory should be cleaned up before
-    re-raising the exception.
-    """
-    from _pytest.cacheprovider import _make_cachedir
-
-    target = tmp_path / ".pytest_cache"
-
-    def raise_keyboard_interrupt(self: Path, target: Path) -> None:
-        raise KeyboardInterrupt("simulated interrupt")
-
-    # Patch Path.rename only for the duration of the _make_cachedir call
-    with monkeypatch.context() as m:
-        m.setattr(Path, "rename", raise_keyboard_interrupt)
-
-        # Verify the exception is re-raised
-        with pytest.raises(KeyboardInterrupt, match="simulated interrupt"):
-            _make_cachedir(target)
-
-    # Verify no temp directories were left behind
-    temp_dirs = list(tmp_path.glob("pytest-cache-files-*"))
-    assert temp_dirs == [], f"Temp directories not cleaned up: {temp_dirs}"
-
-    # Verify the target directory was not created
-    assert not target.exists()
+    assert cachedir_tag_path.read_bytes() == CACHEDIR_TAG_CONTENT

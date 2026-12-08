@@ -1,11 +1,7 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
+import pytest
 from _pytest.config import ExitCode
-from _pytest.config.exceptions import UsageError
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pytester import Pytester
-import pytest
 
 
 class SessionTests:
@@ -64,11 +60,10 @@ class SessionTests:
             """
             import pytest
             def test_raises_doesnt():
-                with pytest.raises(ValueError):
-                    int("3")
+                pytest.raises(ValueError, int, "3")
         """
         )
-        _passed, _skipped, failed = reprec.listoutcomes()
+        passed, skipped, failed = reprec.listoutcomes()
         assert len(failed) == 1
         out = failed[0].longrepr.reprcrash.message  # type: ignore[union-attr]
         assert "DID NOT RAISE" in out
@@ -177,9 +172,8 @@ class SessionTests:
         except pytest.skip.Exception:  # pragma: no cover
             pytest.fail("wrong skipped caught")
         reports = reprec.getreports("pytest_collectreport")
-        # Session, Dir
-        assert len(reports) == 2
-        assert reports[1].skipped
+        assert len(reports) == 1
+        assert reports[0].skipped
 
 
 class TestNewSession(SessionTests):
@@ -255,7 +249,7 @@ class TestNewSession(SessionTests):
 
 
 def test_plugin_specify(pytester: Pytester) -> None:
-    with pytest.raises(UsageError):
+    with pytest.raises(ImportError):
         pytester.parseconfig("-p", "nqweotexistent")
     # pytest.raises(ImportError,
     #    "config.do_configure(config)"
@@ -271,9 +265,9 @@ def test_plugin_already_exists(pytester: Pytester) -> None:
 
 def test_exclude(pytester: Pytester) -> None:
     hellodir = pytester.mkdir("hello")
-    hellodir.joinpath("test_hello.py").write_text("x y syntaxerror", encoding="utf-8")
+    hellodir.joinpath("test_hello.py").write_text("x y syntaxerror")
     hello2dir = pytester.mkdir("hello2")
-    hello2dir.joinpath("test_hello2.py").write_text("x y syntaxerror", encoding="utf-8")
+    hello2dir.joinpath("test_hello2.py").write_text("x y syntaxerror")
     pytester.makepyfile(test_ok="def test_pass(): pass")
     result = pytester.runpytest("--ignore=hello", "--ignore=hello2")
     assert result.ret == 0
@@ -282,13 +276,13 @@ def test_exclude(pytester: Pytester) -> None:
 
 def test_exclude_glob(pytester: Pytester) -> None:
     hellodir = pytester.mkdir("hello")
-    hellodir.joinpath("test_hello.py").write_text("x y syntaxerror", encoding="utf-8")
+    hellodir.joinpath("test_hello.py").write_text("x y syntaxerror")
     hello2dir = pytester.mkdir("hello2")
-    hello2dir.joinpath("test_hello2.py").write_text("x y syntaxerror", encoding="utf-8")
+    hello2dir.joinpath("test_hello2.py").write_text("x y syntaxerror")
     hello3dir = pytester.mkdir("hallo3")
-    hello3dir.joinpath("test_hello3.py").write_text("x y syntaxerror", encoding="utf-8")
+    hello3dir.joinpath("test_hello3.py").write_text("x y syntaxerror")
     subdir = pytester.mkdir("sub")
-    subdir.joinpath("test_hello4.py").write_text("x y syntaxerror", encoding="utf-8")
+    subdir.joinpath("test_hello4.py").write_text("x y syntaxerror")
     pytester.makepyfile(test_ok="def test_pass(): pass")
     result = pytester.runpytest("--ignore-glob=*h[ea]llo*")
     assert result.ret == 0
@@ -363,10 +357,9 @@ def test_collection_args_do_not_duplicate_modules(pytester: Pytester) -> None:
     )
     result.stdout.fnmatch_lines(
         [
-            "  <Dir d>",
-            "    <Module test_it.py>",
-            "      <Function test_1>",
-            "      <Function test_2>",
+            "<Module d/test_it.py>",
+            "  <Function test_1>",
+            "  <Function test_2>",
         ],
         consecutive=True,
     )
@@ -380,12 +373,11 @@ def test_collection_args_do_not_duplicate_modules(pytester: Pytester) -> None:
     )
     result.stdout.fnmatch_lines(
         [
-            "  <Dir d>",
-            "    <Module test_it.py>",
-            "      <Function test_1>",
-            "      <Function test_2>",
-            "      <Function test_1>",
-            "      <Function test_2>",
+            "<Module d/test_it.py>",
+            "  <Function test_1>",
+            "  <Function test_2>",
+            "  <Function test_1>",
+            "  <Function test_2>",
         ],
         consecutive=True,
     )
@@ -423,63 +415,3 @@ def test_rootdir_wrong_option_arg(pytester: Pytester) -> None:
     result.stderr.fnmatch_lines(
         ["*Directory *wrong_dir* not found. Check your '--rootdir' option.*"]
     )
-
-
-def test_shouldfail_is_sticky(pytester: Pytester) -> None:
-    """Test that session.shouldfail cannot be reset to False after being set.
-
-    Issue #11706.
-    """
-    pytester.makeconftest(
-        """
-        def pytest_sessionfinish(session):
-            assert session.shouldfail
-            session.shouldfail = False
-            assert session.shouldfail
-        """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        def test_foo():
-            pytest.fail("This is a failing test")
-
-        def test_bar(): pass
-        """
-    )
-
-    result = pytester.runpytest("--maxfail=1", "-Wall")
-
-    result.assert_outcomes(failed=1, warnings=1)
-    result.stdout.fnmatch_lines("*session.shouldfail cannot be unset*")
-
-
-def test_shouldstop_is_sticky(pytester: Pytester) -> None:
-    """Test that session.shouldstop cannot be reset to False after being set.
-
-    Issue #11706.
-    """
-    pytester.makeconftest(
-        """
-        def pytest_sessionfinish(session):
-            assert session.shouldstop
-            session.shouldstop = False
-            assert session.shouldstop
-        """
-    )
-    pytester.makepyfile(
-        """
-        import pytest
-
-        def test_foo():
-            pytest.fail("This is a failing test")
-
-        def test_bar(): pass
-        """
-    )
-
-    result = pytester.runpytest("--stepwise", "-Wall")
-
-    result.assert_outcomes(failed=1, warnings=1)
-    result.stdout.fnmatch_lines("*session.shouldstop cannot be unset*")

@@ -1,179 +1,139 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-import abc
-from collections import defaultdict
-from collections import deque
-from collections import OrderedDict
-from collections.abc import Callable
-from collections.abc import Generator
-from collections.abc import Iterable
-from collections.abc import Iterator
-from collections.abc import Mapping
-from collections.abc import MutableMapping
-from collections.abc import Sequence
-from collections.abc import Set as AbstractSet
-import dataclasses
 import functools
 import inspect
 import os
-from pathlib import Path
 import sys
-import types
+import warnings
+from collections import defaultdict
+from collections import deque
+from contextlib import suppress
+from pathlib import Path
+from types import TracebackType
 from typing import Any
+from typing import Callable
 from typing import cast
-from typing import Final
-from typing import final
+from typing import Dict
+from typing import Generator
 from typing import Generic
-from typing import Literal
+from typing import Iterable
+from typing import Iterator
+from typing import List
+from typing import MutableMapping
 from typing import NoReturn
+from typing import Optional
 from typing import overload
+from typing import Sequence
+from typing import Set
+from typing import Tuple
+from typing import Type
 from typing import TYPE_CHECKING
 from typing import TypeVar
-import warnings
+from typing import Union
+
+import attr
 
 import _pytest
 from _pytest import nodes
 from _pytest._code import getfslineno
-from _pytest._code import Source
-from _pytest._code.code import ExceptionInfoFormatter
+from _pytest._code.code import FormattedExcinfo
 from _pytest._code.code import TerminalRepr
 from _pytest._io import TerminalWriter
+from _pytest.compat import _format_args
+from _pytest.compat import _PytestWrapper
 from _pytest.compat import assert_never
-from _pytest.compat import deprecated
+from _pytest.compat import final
 from _pytest.compat import get_real_func
+from _pytest.compat import get_real_method
 from _pytest.compat import getfuncargnames
 from _pytest.compat import getimfunc
 from _pytest.compat import getlocation
+from _pytest.compat import is_generator
 from _pytest.compat import NOTSET
-from _pytest.compat import NotSetType
 from _pytest.compat import safe_getattr
-from _pytest.compat import safe_isclass
-from _pytest.compat import signature
 from _pytest.config import _PluggyPlugin
 from _pytest.config import Config
-from _pytest.config import ExitCode
-from _pytest.config import hookimpl
 from _pytest.config.argparsing import Parser
 from _pytest.deprecated import check_ispytest
-from _pytest.deprecated import CLASS_FIXTURE_INSTANCE_METHOD
-from _pytest.deprecated import FIXTURE_BASEID_DEPRECATED
-from _pytest.deprecated import FIXTURE_GETFIXTUREVALUE_DURING_TEARDOWN
-from _pytest.deprecated import FIXTURE_NODEID_DEPRECATED
-from _pytest.deprecated import FIXTUREDEF_HAS_LOCATION_DEPRECATED
-from _pytest.deprecated import PARSEFACTORIES_NODEID_DEPRECATED
 from _pytest.deprecated import YIELD_FIXTURE
-from _pytest.main import Session
 from _pytest.mark import Mark
 from _pytest.mark import ParameterSet
 from _pytest.mark.structures import MarkDecorator
 from _pytest.outcomes import fail
-from _pytest.outcomes import skip
 from _pytest.outcomes import TEST_OUTCOME
 from _pytest.pathlib import absolutepath
 from _pytest.pathlib import bestrelpath
 from _pytest.scope import HIGH_SCOPES
 from _pytest.scope import Scope
-from _pytest.scope import ScopeName
-from _pytest.warning_types import PytestWarning
-from _pytest.warning_types import warn_explicit_for
-
-
-if sys.version_info < (3, 11):
-    from exceptiongroup import BaseExceptionGroup
+from _pytest.stash import StashKey
 
 
 if TYPE_CHECKING:
-    from _pytest.python import CallSpec
-    from _pytest.python import Function
+    from typing import Deque
+
+    from _pytest.scope import _ScopeName
+    from _pytest.main import Session
+    from _pytest.python import CallSpec2
     from _pytest.python import Metafunc
-    from _pytest.reports import CollectReport
 
 
 # The value of the fixture -- return/yield of the fixture function (type variable).
-FixtureValue = TypeVar("FixtureValue", covariant=True)
-# The type of the fixture function (type alias).
-FixtureFunction = Callable[..., object]
+FixtureValue = TypeVar("FixtureValue")
+# The type of the fixture function (type variable).
+FixtureFunction = TypeVar("FixtureFunction", bound=Callable[..., object])
 # The type of a fixture function (type alias generic in fixture value).
-_FixtureFunc = Callable[..., FixtureValue] | Callable[..., Generator[FixtureValue]]
+_FixtureFunc = Union[
+    Callable[..., FixtureValue], Callable[..., Generator[FixtureValue, None, None]]
+]
 # The type of FixtureDef.cached_result (type alias generic in fixture value).
-_FixtureCachedResult = (
-    tuple[
+_FixtureCachedResult = Union[
+    Tuple[
         # The result.
         FixtureValue,
         # Cache key.
         object,
         None,
-    ]
-    | tuple[
+    ],
+    Tuple[
         None,
         # Cache key.
         object,
-        # The exception and the original traceback.
-        tuple[BaseException, types.TracebackType | None],
-    ]
-)
+        # Exc info if raised.
+        Tuple[Type[BaseException], BaseException, TracebackType],
+    ],
+]
 
 
-def pytest_sessionstart(session: Session) -> None:
+@attr.s(frozen=True, auto_attribs=True)
+class PseudoFixtureDef(Generic[FixtureValue]):
+    cached_result: "_FixtureCachedResult[FixtureValue]"
+    _scope: Scope
+
+
+def pytest_sessionstart(session: "Session") -> None:
     session._fixturemanager = FixtureManager(session)
 
 
-def get_scope_package(
-    node: nodes.Item,
-    fixturedef: FixtureDef[object],
-) -> nodes.Node | None:
-    from _pytest.python import Package
+def get_scope_package(node, fixturedef: "FixtureDef[object]"):
+    import pytest
 
-    for parent in node.iter_parents():
-        if isinstance(parent, Package):
-            if fixturedef.node is not None:
-                if parent == fixturedef.node:
-                    return parent
-            else:
-                if parent.nodeid == fixturedef.baseid:
-                    return parent
-    return node.session
+    cls = pytest.Package
+    current = node
+    fixture_package_name = "{}/{}".format(fixturedef.baseid, "__init__.py")
+    while current and (
+        type(current) is not cls or fixture_package_name != current.nodeid
+    ):
+        current = current.parent
+    if current is None:
+        return node.session
+    return current
 
 
-def is_visibility_more_specific(
-    candidate: FixtureDef[Any], other: FixtureDef[Any]
-) -> bool:
-    """Return whether the visibility of ``candidate`` is strictly more specific
-    than that of ``other``, i.e. ``candidate`` is defined on a strict descendant
-    in the collection tree of where ``other`` is defined."""
-    if candidate.node is None or other.node is None:
-        # Fallback for fixtures registered with a string nodeid (deprecated).
-        # In this case compare baseids, which are nodeid prefixes.
-        # This branch can be removed once baseid deprecation is done (pytest 10).
-        if candidate.baseid == other.baseid:
-            return False
-        if other.baseid == "":
-            return True
-        # `candidate.baseid` must continue with a node separator for it to be a
-        # true descendant.
-        return candidate.baseid.startswith(other.baseid) and candidate.baseid[
-            len(other.baseid)
-        ] in ("/", ":")
-
-    return (
-        candidate.node is not other.node and other.node in candidate.node.iter_parents()
-    )
-
-
-def get_scope_node(node: nodes.Node, scope: Scope) -> nodes.Node | None:
-    """Get the closest parent node (including self) which matches the given
-    scope.
-
-    If there is no parent node for the scope (e.g. asking for class scope on a
-    Module, or on a Function when not defined in a class), returns None.
-    """
+def get_scope_node(
+    node: nodes.Node, scope: Scope
+) -> Optional[Union[nodes.Item, nodes.Collector]]:
     import _pytest.python
 
     if scope is Scope.Function:
-        # Type ignored because this is actually safe, see:
-        # https://github.com/python/mypy/issues/4717
-        return node.getparent(nodes.Item)  # type: ignore[type-abstract]
+        return node.getparent(nodes.Item)
     elif scope is Scope.Class:
         return node.getparent(_pytest.python.Class)
     elif scope is Scope.Module:
@@ -186,12 +146,121 @@ def get_scope_node(node: nodes.Node, scope: Scope) -> nodes.Node | None:
         assert_never(scope)
 
 
-# TODO: Try to use FixtureFunctionDefinition instead of the marker
-def getfixturemarker(obj: object) -> FixtureFunctionMarker | None:
-    """Return fixturemarker or None if it doesn't exist"""
-    if isinstance(obj, FixtureFunctionDefinition):
-        return obj._fixture_function_marker
-    return None
+# Used for storing artificial fixturedefs for direct parametrization.
+name2pseudofixturedef_key = StashKey[Dict[str, "FixtureDef[Any]"]]()
+
+
+def add_funcarg_pseudo_fixture_def(
+    collector: nodes.Collector, metafunc: "Metafunc", fixturemanager: "FixtureManager"
+) -> None:
+    # This function will transform all collected calls to functions
+    # if they use direct funcargs (i.e. direct parametrization)
+    # because we want later test execution to be able to rely on
+    # an existing FixtureDef structure for all arguments.
+    # XXX we can probably avoid this algorithm  if we modify CallSpec2
+    # to directly care for creating the fixturedefs within its methods.
+    if not metafunc._calls[0].funcargs:
+        # This function call does not have direct parametrization.
+        return
+    # Collect funcargs of all callspecs into a list of values.
+    arg2params: Dict[str, List[object]] = {}
+    arg2scope: Dict[str, Scope] = {}
+    for callspec in metafunc._calls:
+        for argname, argvalue in callspec.funcargs.items():
+            assert argname not in callspec.params
+            callspec.params[argname] = argvalue
+            arg2params_list = arg2params.setdefault(argname, [])
+            callspec.indices[argname] = len(arg2params_list)
+            arg2params_list.append(argvalue)
+            if argname not in arg2scope:
+                scope = callspec._arg2scope.get(argname, Scope.Function)
+                arg2scope[argname] = scope
+        callspec.funcargs.clear()
+
+    # Register artificial FixtureDef's so that later at test execution
+    # time we can rely on a proper FixtureDef to exist for fixture setup.
+    arg2fixturedefs = metafunc._arg2fixturedefs
+    for argname, valuelist in arg2params.items():
+        # If we have a scope that is higher than function, we need
+        # to make sure we only ever create an according fixturedef on
+        # a per-scope basis. We thus store and cache the fixturedef on the
+        # node related to the scope.
+        scope = arg2scope[argname]
+        node = None
+        if scope is not Scope.Function:
+            node = get_scope_node(collector, scope)
+            if node is None:
+                assert scope is Scope.Class and isinstance(
+                    collector, _pytest.python.Module
+                )
+                # Use module-level collector for class-scope (for now).
+                node = collector
+        if node is None:
+            name2pseudofixturedef = None
+        else:
+            default: Dict[str, FixtureDef[Any]] = {}
+            name2pseudofixturedef = node.stash.setdefault(
+                name2pseudofixturedef_key, default
+            )
+        if name2pseudofixturedef is not None and argname in name2pseudofixturedef:
+            arg2fixturedefs[argname] = [name2pseudofixturedef[argname]]
+        else:
+            fixturedef = FixtureDef(
+                fixturemanager=fixturemanager,
+                baseid="",
+                argname=argname,
+                func=get_direct_param_fixture_func,
+                scope=arg2scope[argname],
+                params=valuelist,
+                unittest=False,
+                ids=None,
+            )
+            arg2fixturedefs[argname] = [fixturedef]
+            if name2pseudofixturedef is not None:
+                name2pseudofixturedef[argname] = fixturedef
+
+
+def getfixturemarker(obj: object) -> Optional["FixtureFunctionMarker"]:
+    """Return fixturemarker or None if it doesn't exist or raised
+    exceptions."""
+    return cast(
+        Optional[FixtureFunctionMarker],
+        safe_getattr(obj, "_pytestfixturefunction", None),
+    )
+
+
+# Parametrized fixture key, helper alias for code below.
+_Key = Tuple[object, ...]
+
+
+def get_parametrized_fixture_keys(item: nodes.Item, scope: Scope) -> Iterator[_Key]:
+    """Return list of keys for all parametrized arguments which match
+    the specified scope."""
+    assert scope is not Scope.Function
+    try:
+        callspec = item.callspec  # type: ignore[attr-defined]
+    except AttributeError:
+        pass
+    else:
+        cs: CallSpec2 = callspec
+        # cs.indices.items() is random order of argnames.  Need to
+        # sort this so that different calls to
+        # get_parametrized_fixture_keys will be deterministic.
+        for argname, param_index in sorted(cs.indices.items()):
+            if cs._arg2scope[argname] != scope:
+                continue
+            if scope is Scope.Session:
+                key: _Key = (argname, param_index)
+            elif scope is Scope.Package:
+                key = (argname, param_index, item.path.parent)
+            elif scope is Scope.Module:
+                key = (argname, param_index, item.path)
+            elif scope is Scope.Class:
+                item_cls = item.cls  # type: ignore[attr-defined]
+                key = (argname, param_index, item.path, item_cls)
+            else:
+                assert_never(scope)
+            yield key
 
 
 # Algorithm for sorting on a per-parametrized resource setup basis.
@@ -200,169 +269,61 @@ def getfixturemarker(obj: object) -> FixtureFunctionMarker | None:
 # setups and teardowns.
 
 
-class ParamValueKey:
-    """A hashable equivalence key for a parameter value, used in `reorder_items`.
-
-    Approximates the equality which `FixtureDef.execute` uses at runtime to
-    decide whether a cached fixture value can be reused (see
-    `FixtureDef.cache_key`), while always being safe to use as a dict key:
-
-    - A hashable value uses its own hash, and compares with ``==``, guarded
-      against exotic ``__eq__`` implementations which raise or return
-      non-booleans (e.g. numpy arrays -- #6497), and restricted to values of
-      the same type so that e.g. ``1``, ``1.0`` and ``True`` are not grouped.
-    - An unhashable value falls back to comparing by the value's index within
-      its ``parametrize()`` call, which is how *all* values were compared
-      before #8914 was fixed. This may group items whose values are actually
-      different, or fail to group items whose values are equal, but it is
-      never worse than the historical index-based behavior.
-
-    Since the runtime cache check in `FixtureDef.execute` remains authoritative,
-    an imprecise key can only cause a suboptimal test order (extra
-    setups/teardowns), never an incorrect fixture value.
-    """
-
-    __slots__ = ("_by_value", "_hash", "_key")
-
-    def __init__(self, value: object, fallback_index: int) -> None:
-        try:
-            self._hash = hash(value)
-            self._key = value
-            self._by_value = True
-        except TypeError:
-            self._hash = hash(fallback_index)
-            self._key = fallback_index
-            self._by_value = False
-
-    def __hash__(self) -> int:
-        return self._hash
-
-    def __eq__(self, other: object) -> bool:
-        if not isinstance(other, ParamValueKey):
-            return NotImplemented
-        if self._by_value != other._by_value:
-            return False
-        if not self._by_value:
-            # Both unhashable: compare by parametrize() index.
-            return self._key == other._key
-        if self._key is other._key:
-            return True
-        if type(self._key) is not type(other._key):
-            return False
-        try:
-            return bool(self._key == other._key)
-        except (TypeError, ValueError, RuntimeError):
-            return False
-
-    def __repr__(self) -> str:
-        kind = "value" if self._by_value else "index"
-        return f"ParamValueKey({kind}={self._key!r})"
-
-
-@dataclasses.dataclass(frozen=True)
-class ParamArgKey:
-    """A key for a high-scoped parameter used by an item.
-
-    For use as a hashable key in `reorder_items`. The combination of fields
-    is meant to uniquely identify a particular "instance" of a param,
-    potentially shared by multiple items in a scope.
-    """
-
-    #: The param name.
-    argname: str
-    #: An equivalence key for the param value (#8914).
-    param_key: ParamValueKey
-    #: For scopes Package, Module, Class, the path to the file (directory in
-    #: Package's case) of the package/module/class where the item is defined.
-    scoped_item_path: Path | None
-    #: For Class scope, the class where the item is defined.
-    item_cls: type | None
-
-
-_V = TypeVar("_V")
-OrderedSet = dict[_V, None]
-
-
-def get_param_argkeys(item: nodes.Item, scope: Scope) -> Iterator[ParamArgKey]:
-    """Return all ParamArgKeys for item matching the specified high scope."""
-    assert scope is not Scope.Function
-
-    try:
-        callspec: CallSpec = item.callspec  # type: ignore[attr-defined]
-    except AttributeError:
-        return
-
-    item_cls = None
-    if scope is Scope.Session:
-        scoped_item_path = None
-    elif scope is Scope.Package:
-        # Package key = module's directory.
-        scoped_item_path = item.path.parent
-    elif scope is Scope.Module:
-        scoped_item_path = item.path
-    elif scope is Scope.Class:
-        scoped_item_path = item.path
-        item_cls = item.cls  # type: ignore[attr-defined]
-    else:
-        assert_never(scope)
-
-    for argname, param in callspec.params.items():
-        if callspec._arg2scope[argname] != scope:
-            continue
-        param_key = ParamValueKey(param, callspec.indices[argname])
-        yield ParamArgKey(argname, param_key, scoped_item_path, item_cls)
-
-
-def reorder_items(items: Sequence[nodes.Item]) -> list[nodes.Item]:
-    argkeys_by_item: dict[Scope, dict[nodes.Item, OrderedSet[ParamArgKey]]] = {}
-    items_by_argkey: dict[Scope, dict[ParamArgKey, OrderedDict[nodes.Item, None]]] = {}
+def reorder_items(items: Sequence[nodes.Item]) -> List[nodes.Item]:
+    argkeys_cache: Dict[Scope, Dict[nodes.Item, Dict[_Key, None]]] = {}
+    items_by_argkey: Dict[Scope, Dict[_Key, Deque[nodes.Item]]] = {}
     for scope in HIGH_SCOPES:
-        scoped_argkeys_by_item = argkeys_by_item[scope] = {}
-        scoped_items_by_argkey = items_by_argkey[scope] = defaultdict(OrderedDict)
+        d: Dict[nodes.Item, Dict[_Key, None]] = {}
+        argkeys_cache[scope] = d
+        item_d: Dict[_Key, Deque[nodes.Item]] = defaultdict(deque)
+        items_by_argkey[scope] = item_d
         for item in items:
-            argkeys = dict.fromkeys(get_param_argkeys(item, scope))
-            if argkeys:
-                scoped_argkeys_by_item[item] = argkeys
-                for argkey in argkeys:
-                    scoped_items_by_argkey[argkey][item] = None
-
-    items_set = dict.fromkeys(items)
+            keys = dict.fromkeys(get_parametrized_fixture_keys(item, scope), None)
+            if keys:
+                d[item] = keys
+                for key in keys:
+                    item_d[key].append(item)
+    items_dict = dict.fromkeys(items, None)
     return list(
-        reorder_items_atscope(
-            items_set, argkeys_by_item, items_by_argkey, Scope.Session
-        )
+        reorder_items_atscope(items_dict, argkeys_cache, items_by_argkey, Scope.Session)
     )
 
 
+def fix_cache_order(
+    item: nodes.Item,
+    argkeys_cache: Dict[Scope, Dict[nodes.Item, Dict[_Key, None]]],
+    items_by_argkey: Dict[Scope, Dict[_Key, "Deque[nodes.Item]"]],
+) -> None:
+    for scope in HIGH_SCOPES:
+        for key in argkeys_cache[scope].get(item, []):
+            items_by_argkey[scope][key].appendleft(item)
+
+
 def reorder_items_atscope(
-    items: OrderedSet[nodes.Item],
-    argkeys_by_item: Mapping[Scope, Mapping[nodes.Item, OrderedSet[ParamArgKey]]],
-    items_by_argkey: Mapping[
-        Scope, Mapping[ParamArgKey, OrderedDict[nodes.Item, None]]
-    ],
+    items: Dict[nodes.Item, None],
+    argkeys_cache: Dict[Scope, Dict[nodes.Item, Dict[_Key, None]]],
+    items_by_argkey: Dict[Scope, Dict[_Key, "Deque[nodes.Item]"]],
     scope: Scope,
-) -> OrderedSet[nodes.Item]:
+) -> Dict[nodes.Item, None]:
     if scope is Scope.Function or len(items) < 3:
         return items
-
-    scoped_items_by_argkey = items_by_argkey[scope]
-    scoped_argkeys_by_item = argkeys_by_item[scope]
-
-    ignore: set[ParamArgKey] = set()
+    ignore: Set[Optional[_Key]] = set()
     items_deque = deque(items)
-    items_done: OrderedSet[nodes.Item] = {}
+    items_done: Dict[nodes.Item, None] = {}
+    scoped_items_by_argkey = items_by_argkey[scope]
+    scoped_argkeys_cache = argkeys_cache[scope]
     while items_deque:
-        no_argkey_items: OrderedSet[nodes.Item] = {}
+        no_argkey_group: Dict[nodes.Item, None] = {}
         slicing_argkey = None
         while items_deque:
             item = items_deque.popleft()
-            if item in items_done or item in no_argkey_items:
+            if item in items_done or item in no_argkey_group:
                 continue
             argkeys = dict.fromkeys(
-                k for k in scoped_argkeys_by_item.get(item, ()) if k not in ignore
+                (k for k in scoped_argkeys_cache.get(item, []) if k not in ignore), None
             )
             if not argkeys:
-                no_argkey_items[item] = None
+                no_argkey_group[item] = None
             else:
                 slicing_argkey, _ = argkeys.popitem()
                 # We don't have to remove relevant items from later in the
@@ -371,112 +332,33 @@ def reorder_items_atscope(
                     i for i in scoped_items_by_argkey[slicing_argkey] if i in items
                 ]
                 for i in reversed(matching_items):
+                    fix_cache_order(i, argkeys_cache, items_by_argkey)
                     items_deque.appendleft(i)
-                    # Fix items_by_argkey order.
-                    for other_scope in HIGH_SCOPES:
-                        other_scoped_items_by_argkey = items_by_argkey[other_scope]
-                        for argkey in argkeys_by_item[other_scope].get(i, ()):
-                            argkey_dict = other_scoped_items_by_argkey[argkey]
-                            if not hasattr(sys, "pypy_version_info"):
-                                argkey_dict[i] = None
-                                argkey_dict.move_to_end(i, last=False)
-                            else:
-                                # Work around a bug in PyPy:
-                                # https://github.com/pypy/pypy/issues/5257
-                                # https://github.com/pytest-dev/pytest/issues/13312
-                                bkp = argkey_dict.copy()
-                                argkey_dict.clear()
-                                argkey_dict[i] = None
-                                argkey_dict.update(bkp)
                 break
-        if no_argkey_items:
-            reordered_no_argkey_items = reorder_items_atscope(
-                no_argkey_items, argkeys_by_item, items_by_argkey, scope.next_lower()
+        if no_argkey_group:
+            no_argkey_group = reorder_items_atscope(
+                no_argkey_group, argkeys_cache, items_by_argkey, scope.next_lower()
             )
-            items_done.update(reordered_no_argkey_items)
-        if slicing_argkey is not None:
-            ignore.add(slicing_argkey)
+            for item in no_argkey_group:
+                items_done[item] = None
+        ignore.add(slicing_argkey)
     return items_done
 
 
-def traverse_fixture_closure(
-    initialnames: Iterable[str],
-    *,
-    getfixturedefs: Callable[[str], Sequence[FixtureDef[Any]] | None],
-) -> Iterator[str]:
-    """Statically traverse the fixture dependency closure in DFS order starting
-    from initialnames, yielding all requested fixture names (argnames).
-
-    Each argname is only yielded once.
-    """
-    # Track the index for each fixture name in the simulated stack.
-    # Needed for handling override chains correctly, similar to
-    # FixtureRequest._get_active_fixturedef.
-    # Using negative indices: -1 is the most specific (last), -2 is second to
-    # last, etc.
-    current_indices: dict[str, int] = {}
-
-    def process_argname(argname: str) -> Iterator[str]:
-        index = current_indices.get(argname)
-
-        # Optimization: already processed this argname.
-        if index == -1:
-            return
-
-        # Only yield each argname once.
-        if index is None:
-            yield argname
-            current_indices[argname] = -1
-
-        fixturedefs = getfixturedefs(argname)
-        if not fixturedefs:
-            return
-
-        index = current_indices.get(argname, -1)
-        if -index > len(fixturedefs):
-            # Exhausted the override chain (will error during runtest).
-            return
-        fixturedef = fixturedefs[index]
-
-        current_indices[argname] = index - 1
-        for dep in fixturedef.argnames:
-            yield from process_argname(dep)
-        current_indices[argname] = index
-
-    for argname in initialnames:
-        yield from process_argname(argname)
+def get_direct_param_fixture_func(request):
+    return request.param
 
 
-@dataclasses.dataclass(frozen=True)
+@attr.s(slots=True, auto_attribs=True)
 class FuncFixtureInfo:
-    """Fixture-related information for a fixture-requesting item (e.g. test
-    function).
-
-    This is used to examine the fixtures which an item requests statically
-    (known during collection). This includes autouse fixtures, fixtures
-    requested by the `usefixtures` marker, fixtures requested in the function
-    parameters, and the transitive closure of these.
-
-    An item may also request fixtures dynamically (using `request.getfixturevalue`);
-    these are not reflected here.
-    """
-
-    __slots__ = ("argnames", "initialnames", "name2fixturedefs", "names_closure")
-
-    # Fixture names that the item requests directly by function parameters.
-    argnames: tuple[str, ...]
-    # Fixture names that the item immediately requires. These include
-    # argnames + fixture names specified via usefixtures and via autouse=True in
-    # fixture definitions.
-    initialnames: tuple[str, ...]
-    # The transitive closure of the fixture names that the item requires.
-    # Note: can't include dynamic dependencies (`request.getfixturevalue` calls).
-    names_closure: list[str]
-    # A map from a fixture name in the transitive closure to the FixtureDefs
-    # matching the name which are visible to this item.
-    # There may be multiple overriding fixtures with the same name. The
-    # sequence is ordered from furthest to closes to the item.
-    name2fixturedefs: dict[str, Sequence[FixtureDef[Any]]]
+    # Original function argument names.
+    argnames: Tuple[str, ...]
+    # Argnames that function immediately requires. These include argnames +
+    # fixture names specified via usefixtures and via autouse=True in fixture
+    # definitions.
+    initialnames: Tuple[str, ...]
+    names_closure: List[str]
+    name2fixturedefs: Dict[str, Sequence["FixtureDef[Any]"]]
 
     def prune_dependency_tree(self) -> None:
         """Recompute names_closure from initialnames and name2fixturedefs.
@@ -489,100 +371,83 @@ class FuncFixtureInfo:
         tree. In this way the dependency tree can get pruned, and the closure
         of argnames may get reduced.
         """
-        closure = set(
-            traverse_fixture_closure(
-                self.initialnames,
-                getfixturedefs=self.name2fixturedefs.get,
-            )
-        )
-        self.names_closure[:] = (name for name in self.names_closure if name in closure)
+        closure: Set[str] = set()
+        working_set = set(self.initialnames)
+        while working_set:
+            argname = working_set.pop()
+            # Argname may be smth not included in the original names_closure,
+            # in which case we ignore it. This currently happens with pseudo
+            # FixtureDefs which wrap 'get_direct_param_fixture_func(request)'.
+            # So they introduce the new dependency 'request' which might have
+            # been missing in the original tree (closure).
+            if argname not in closure and argname in self.names_closure:
+                closure.add(argname)
+                if argname in self.name2fixturedefs:
+                    working_set.update(self.name2fixturedefs[argname][-1].argnames)
+
+        self.names_closure[:] = sorted(closure, key=self.names_closure.index)
 
 
-class FixtureRequest(abc.ABC):
-    """The type of the ``request`` fixture.
+class FixtureRequest:
+    """A request for a fixture from a test or fixture function.
 
-    A request object gives access to the requesting test context and has a
-    ``param`` attribute in case the fixture is parametrized.
+    A request object gives access to the requesting test context and has
+    an optional ``param`` attribute in case the fixture is parametrized
+    indirectly.
     """
 
-    def __init__(
-        self,
-        pyfuncitem: Function,
-        fixturename: str | None,
-        arg2fixturedefs: Mapping[str, Sequence[FixtureDef[Any]]],
-        fixture_defs: dict[str, FixtureDef[Any]],
-        *,
-        _ispytest: bool = False,
-    ) -> None:
+    def __init__(self, pyfuncitem, *, _ispytest: bool = False) -> None:
         check_ispytest(_ispytest)
+        self._pyfuncitem = pyfuncitem
         #: Fixture for which this request is being performed.
-        self.fixturename: Final = fixturename
-        self._pyfuncitem: Final = pyfuncitem
-        # The FixtureDefs for each fixture name statically requested by this
-        # item (computed during collection). Dynamically requested fixtures
-        # (using `request.getfixturevalue("foo")`) are not included here.
-        self._arg2fixturedefs: Final = arg2fixturedefs
-        # The evaluated argnames so far, mapping to the FixtureDef they resolved
-        # to.
-        self._fixture_defs: Final = fixture_defs
-        # Notes on the type of `param`:
-        # -`request.param` is only defined in parametrized fixtures, and will raise
-        #   AttributeError otherwise. Python typing has no notion of "undefined", so
-        #   this cannot be reflected in the type.
-        # - Technically `param` is only (possibly) defined on SubRequest, not
-        #   FixtureRequest, but the typing of that is still in flux so this cheats.
-        # - In the future we might consider using a generic for the param type, but
-        #   for now just using Any.
-        self.param: Any
+        self.fixturename: Optional[str] = None
+        self._scope = Scope.Function
+        self._fixture_defs: Dict[str, FixtureDef[Any]] = {}
+        fixtureinfo: FuncFixtureInfo = pyfuncitem._fixtureinfo
+        self._arg2fixturedefs = fixtureinfo.name2fixturedefs.copy()
+        self._arg2index: Dict[str, int] = {}
+        self._fixturemanager: FixtureManager = pyfuncitem.session._fixturemanager
 
     @property
-    def _fixturemanager(self) -> FixtureManager:
-        return self._pyfuncitem.session._fixturemanager
-
-    @property
-    @abc.abstractmethod
-    def _scope(self) -> Scope:
-        raise NotImplementedError()
-
-    @property
-    def scope(self) -> ScopeName:
+    def scope(self) -> "_ScopeName":
         """Scope string, one of "function", "class", "module", "package", "session"."""
         return self._scope.value
 
-    @abc.abstractmethod
-    def _check_scope(
-        self,
-        requested_fixturedef: FixtureDef[object],
-        requested_scope: Scope,
-    ) -> None:
-        raise NotImplementedError()
-
     @property
-    def fixturenames(self) -> list[str]:
+    def fixturenames(self) -> List[str]:
         """Names of all active fixtures in this request."""
-        result = list(self._pyfuncitem.fixturenames)
+        result = list(self._pyfuncitem._fixtureinfo.names_closure)
         result.extend(set(self._fixture_defs).difference(result))
         return result
 
-    # The return type is intentionally ``Any``.
-    # The concrete node type depends on the request scope, so the only correct
-    # annotation would be a broad one (``Item | Collector``). That would force
-    # users to ``assert isinstance(...)`` or ``cast`` whenever they know the
-    # actual type (e.g. ``request.node.function`` in a function-scoped
-    # fixture), so we trade type safety for convenience here.
-    # It is spelled out explicitly because pyright in strict mode reports an
-    # unannotated return as ``Unknown`` rather than ``Any``.
-    # See https://github.com/pytest-dev/pytest/issues/13888#issuecomment-3511168937.
     @property
-    @abc.abstractmethod
-    def node(self) -> Any:
+    def node(self):
         """Underlying collection node (depends on current request scope)."""
-        raise NotImplementedError()
+        return self._getscopeitem(self._scope)
+
+    def _getnextfixturedef(self, argname: str) -> "FixtureDef[Any]":
+        fixturedefs = self._arg2fixturedefs.get(argname, None)
+        if fixturedefs is None:
+            # We arrive here because of a dynamic call to
+            # getfixturevalue(argname) usage which was naturally
+            # not known at parsing/collection time.
+            assert self._pyfuncitem.parent is not None
+            parentid = self._pyfuncitem.parent.nodeid
+            fixturedefs = self._fixturemanager.getfixturedefs(argname, parentid)
+            # TODO: Fix this type ignore. Either add assert or adjust types.
+            #       Can this be None here?
+            self._arg2fixturedefs[argname] = fixturedefs  # type: ignore[assignment]
+        # fixturedefs list is immutable so we maintain a decreasing index.
+        index = self._arg2index.get(argname, 0) - 1
+        if fixturedefs is None or (-index > len(fixturedefs)):
+            raise FixtureLookupError(argname, self)
+        self._arg2index[argname] = index
+        return fixturedefs[index]
 
     @property
     def config(self) -> Config:
         """The pytest config object associated with this request."""
-        return self._pyfuncitem.config
+        return self._pyfuncitem.config  # type: ignore[no-any-return]
 
     @property
     def function(self):
@@ -605,72 +470,70 @@ class FixtureRequest(abc.ABC):
     @property
     def instance(self):
         """Instance (can be None) on which test function was collected."""
-        if self.scope != "function":
-            return None
-        return getattr(self._pyfuncitem, "instance", None)
+        # unittest support hack, see _pytest.unittest.TestCaseFunction.
+        try:
+            return self._pyfuncitem._testcase
+        except AttributeError:
+            function = getattr(self, "function", None)
+            return getattr(function, "__self__", None)
 
     @property
     def module(self):
         """Python module object where the test function was collected."""
         if self.scope not in ("function", "class", "module"):
             raise AttributeError(f"module not available in {self.scope}-scoped context")
-        mod = self._pyfuncitem.getparent(_pytest.python.Module)
-        assert mod is not None
-        return mod.obj
+        return self._pyfuncitem.getparent(_pytest.python.Module).obj
 
     @property
     def path(self) -> Path:
-        """Path where the test function was collected."""
         if self.scope not in ("function", "class", "module", "package"):
             raise AttributeError(f"path not available in {self.scope}-scoped context")
-        return self._pyfuncitem.path
+        # TODO: Remove ignore once _pyfuncitem is properly typed.
+        return self._pyfuncitem.path  # type: ignore
 
     @property
     def keywords(self) -> MutableMapping[str, Any]:
-        """The :attr:`~_pytest.nodes.Node.keywords` of the underlying node."""
+        """Keywords/markers dictionary for the underlying node."""
         node: nodes.Node = self.node
         return node.keywords
 
     @property
-    def session(self) -> Session:
+    def session(self) -> "Session":
         """Pytest session object."""
-        return self._pyfuncitem.session
+        return self._pyfuncitem.session  # type: ignore[no-any-return]
 
-    @abc.abstractmethod
     def addfinalizer(self, finalizer: Callable[[], object]) -> None:
-        """Add finalizer/teardown function to be called without arguments after
-        the last test within the requesting test context finished execution."""
-        raise NotImplementedError()
+        """Add finalizer/teardown function to be called after the last test
+        within the requesting test context finished execution."""
+        # XXX usually this method is shadowed by fixturedef specific ones.
+        self._addfinalizer(finalizer, scope=self.scope)
 
-    def applymarker(self, marker: str | MarkDecorator) -> None:
-        """Apply a marker to the test(s) this fixture is running for.
+    def _addfinalizer(self, finalizer: Callable[[], object], scope) -> None:
+        node = self._getscopeitem(scope)
+        node.addfinalizer(finalizer)
 
-        Unlike decorating a test function, which marks every invocation of it,
-        this adds the marker to the request's ``node``: for a function-scoped
-        fixture, the single test invocation currently being set up.
+    def applymarker(self, marker: Union[str, MarkDecorator]) -> None:
+        """Apply a marker to a single test function invocation.
+
+        This method is useful if you don't want to have a keyword/marker
+        on all function invocations.
 
         :param marker:
-            An object created by a call to ``pytest.mark.NAME(...)``.
+            A :class:`pytest.MarkDecorator` object created by a call
+            to ``pytest.mark.NAME(...)``.
         """
         self.node.add_marker(marker)
 
-    def raiseerror(self, msg: str | None) -> NoReturn:
-        """Raise a FixtureLookupError exception.
+    def raiseerror(self, msg: Optional[str]) -> NoReturn:
+        """Raise a FixtureLookupError with the given message."""
+        raise self._fixturemanager.FixtureLookupError(None, self, msg)
 
-        :param msg:
-            An optional custom error message.
-        """
-        raise FixtureLookupError(None, self, msg)
-
-    def _raise_teardown_lookup_error(self, argname: str) -> NoReturn:
-        msg = (
-            f'The fixture value for "{argname}" is not available during teardown '
-            "because it was not previously requested.\n"
-            "Only fixtures that were already active can be retrieved during teardown.\n"
-            "Request the fixture before teardown begins by declaring it in the fixture "
-            "signature or by calling request.getfixturevalue() before the fixture yields."
-        )
-        raise FixtureLookupError(argname, self, msg)
+    def _fillfixtures(self) -> None:
+        item = self._pyfuncitem
+        fixturenames = getattr(item, "fixturenames", self.fixturenames)
+        for argname in fixturenames:
+            if argname not in item.funcargs:
+                item.funcargs[argname] = self.getfixturevalue(argname)
 
     def getfixturevalue(self, argname: str) -> Any:
         """Dynamically run a named fixture function.
@@ -681,23 +544,12 @@ class FixtureRequest(abc.ABC):
         or test function body.
 
         This method can be used during the test setup phase or the test run
-        phase. Avoid using it during the teardown phase.
+        phase, but during the test teardown phase a fixture's value may not
+        be available.
 
-        .. versionchanged:: 9.1
-            Calling ``request.getfixturevalue()`` during teardown to request a
-            fixture that was not already requested
-            :ref:`is deprecated <dynamic-fixture-request-during-teardown>`.
-
-        :param argname:
-            The fixture name.
         :raises pytest.FixtureLookupError:
             If the given fixture could not be found.
         """
-        # Note that in addition to the use case described in the docstring,
-        # getfixturevalue() is also called by pytest itself during item and fixture
-        # setup to evaluate the fixtures that are requested statically
-        # (using function parameters, autouse, etc).
-
         fixturedef = self._get_active_fixturedef(argname)
         assert fixturedef.cached_result is not None, (
             f'The fixture value for "{argname}" is not available.  '
@@ -705,266 +557,222 @@ class FixtureRequest(abc.ABC):
         )
         return fixturedef.cached_result[0]
 
-    def _iter_chain(self) -> Iterator[SubRequest]:
-        """Yield all SubRequests in the chain, from self up.
-
-        Note: does *not* yield the TopRequest.
-        """
-        current = self
-        while isinstance(current, SubRequest):
-            yield current
-            current = current._parent_request
-
-    def _get_active_fixturedef(self, argname: str) -> FixtureDef[object]:
-        if argname == "request":
-            return RequestFixtureDef(self)
-
-        # If we already finished computing a fixture by this name in this item,
-        # return it.
-        fixturedef = self._fixture_defs.get(argname)
-        if fixturedef is not None:
-            self._check_scope(fixturedef, fixturedef._scope)
-            return fixturedef
-
-        # Find the appropriate fixturedef.
-        fixturedefs = self._arg2fixturedefs.get(argname, None)
-        if fixturedefs is None:
-            # We arrive here because of a dynamic call to
-            # getfixturevalue(argname) which was naturally
-            # not known at parsing/collection time.
-            fixturedefs = self._fixturemanager.getfixturedefs(argname, self._pyfuncitem)
-        # No fixtures defined with this name.
-        if fixturedefs is None:
-            raise FixtureLookupError(argname, self)
-        # The are no fixtures with this name visible for the item.
-        if not fixturedefs:
-            raise FixtureLookupError(argname, self)
-
-        # A fixture may override another fixture with the same name, e.g. a
-        # fixture in a module can override a fixture in a conftest, a fixture in
-        # a class can override a fixture in the module, and so on.
-        # An overriding fixture can request its own name (possibly indirectly);
-        # in this case it gets the value of the fixture it overrides, one level
-        # up.
-        # Check how many `argname`s deep we are, and take the next one.
-        # `fixturedefs` is sorted from furthest to closest, so use negative
-        # indexing to go in reverse.
-        index = -1
-        for request in self._iter_chain():
-            if request.fixturename == argname:
-                index -= 1
-        # If already consumed all of the available levels, fail.
-        if -index > len(fixturedefs):
-            raise FixtureLookupError(argname, self)
-        fixturedef = fixturedefs[index]
-
-        # Prepare a SubRequest object for calling the fixture.
+    def _get_active_fixturedef(
+        self, argname: str
+    ) -> Union["FixtureDef[object]", PseudoFixtureDef[object]]:
         try:
-            callspec = self._pyfuncitem.callspec
+            return self._fixture_defs[argname]
+        except KeyError:
+            try:
+                fixturedef = self._getnextfixturedef(argname)
+            except FixtureLookupError:
+                if argname == "request":
+                    cached_result = (self, [0], None)
+                    return PseudoFixtureDef(cached_result, Scope.Function)
+                raise
+        # Remove indent to prevent the python3 exception
+        # from leaking into the call.
+        self._compute_fixture_value(fixturedef)
+        self._fixture_defs[argname] = fixturedef
+        return fixturedef
+
+    def _get_fixturestack(self) -> List["FixtureDef[Any]"]:
+        current = self
+        values: List[FixtureDef[Any]] = []
+        while isinstance(current, SubRequest):
+            values.append(current._fixturedef)  # type: ignore[has-type]
+            current = current._parent_request
+        values.reverse()
+        return values
+
+    def _compute_fixture_value(self, fixturedef: "FixtureDef[object]") -> None:
+        """Create a SubRequest based on "self" and call the execute method
+        of the given FixtureDef object.
+
+        This will force the FixtureDef object to throw away any previous
+        results and compute a new fixture value, which will be stored into
+        the FixtureDef object itself.
+        """
+        # prepare a subrequest object before calling fixture function
+        # (latter managed by fixturedef)
+        argname = fixturedef.argname
+        funcitem = self._pyfuncitem
+        scope = fixturedef._scope
+        try:
+            callspec = funcitem.callspec
         except AttributeError:
             callspec = None
         if callspec is not None and argname in callspec.params:
             param = callspec.params[argname]
             param_index = callspec.indices[argname]
-            # The parametrize invocation scope overrides the fixture's scope.
-            scope = callspec._arg2scope[argname]
+            # If a parametrize invocation set a scope it will override
+            # the static scope defined with the fixture function.
+            with suppress(KeyError):
+                scope = callspec._arg2scope[argname]
         else:
             param = NOTSET
             param_index = 0
-            scope = fixturedef._scope
-            self._check_fixturedef_without_param(fixturedef)
-        # The parametrize invocation scope only controls caching behavior while
-        # allowing wider-scoped fixtures to keep depending on the parametrized
-        # fixture. Scope control is enforced for parametrized fixtures
-        # by recreating the whole fixture tree on parameter change.
-        # Hence `fixturedef._scope`, not `scope`.
-        self._check_scope(fixturedef, fixturedef._scope)
+            has_params = fixturedef.params is not None
+            fixtures_not_supported = getattr(funcitem, "nofuncargs", False)
+            if has_params and fixtures_not_supported:
+                msg = (
+                    "{name} does not support fixtures, maybe unittest.TestCase subclass?\n"
+                    "Node id: {nodeid}\n"
+                    "Function type: {typename}"
+                ).format(
+                    name=funcitem.name,
+                    nodeid=funcitem.nodeid,
+                    typename=type(funcitem).__name__,
+                )
+                fail(msg, pytrace=False)
+            if has_params:
+                frame = inspect.stack()[3]
+                frameinfo = inspect.getframeinfo(frame[0])
+                source_path = absolutepath(frameinfo.filename)
+                source_lineno = frameinfo.lineno
+                try:
+                    source_path_str = str(
+                        source_path.relative_to(funcitem.config.rootpath)
+                    )
+                except ValueError:
+                    source_path_str = str(source_path)
+                msg = (
+                    "The requested fixture has no parameter defined for test:\n"
+                    "    {}\n\n"
+                    "Requested fixture '{}' defined in:\n{}"
+                    "\n\nRequested here:\n{}:{}".format(
+                        funcitem.nodeid,
+                        fixturedef.argname,
+                        getlocation(fixturedef.func, funcitem.config.rootpath),
+                        source_path_str,
+                        source_lineno,
+                    )
+                )
+                fail(msg, pytrace=False)
+
         subrequest = SubRequest(
             self, scope, param, param_index, fixturedef, _ispytest=True
         )
 
-        if not self.session._setupstate.is_node_active(self.node):
-            # TODO(pytest10.1): Remove the `warn` and `if` and call
-            # _raise_teardown_lookup_error unconditionally.
-            warnings.warn(
-                FIXTURE_GETFIXTUREVALUE_DURING_TEARDOWN.format(argname=argname),
-                stacklevel=3,
-            )
-            if subrequest.node not in self.session._setupstate.stack:
-                self._raise_teardown_lookup_error(argname)
+        # Check if a higher-level scoped fixture accesses a lower level one.
+        subrequest._check_scope(argname, self._scope, scope)
+        try:
+            # Call the fixture function.
+            fixturedef.execute(request=subrequest)
+        finally:
+            self._schedule_finalizers(fixturedef, subrequest)
 
-        # Make sure the fixture value is cached, running it if it isn't
-        fixturedef.execute(request=subrequest)
-
-        self._fixture_defs[argname] = fixturedef
-        return fixturedef
-
-    def _check_fixturedef_without_param(self, fixturedef: FixtureDef[object]) -> None:
-        """Check that this request is allowed to execute this fixturedef without
-        a param."""
-        funcitem = self._pyfuncitem
-        has_params = fixturedef.params is not None
-        fixtures_not_supported = getattr(funcitem, "nofuncargs", False)
-        if has_params and fixtures_not_supported:
-            msg = (
-                f"{funcitem.name} does not support fixtures, maybe unittest.TestCase subclass?\n"
-                f"Node id: {funcitem.nodeid}\n"
-                f"Function type: {type(funcitem).__name__}"
-            )
-            fail(msg, pytrace=False)
-        if has_params:
-            frame = inspect.stack()[3]
-            frameinfo = inspect.getframeinfo(frame[0])
-            source_path = absolutepath(frameinfo.filename)
-            source_lineno = frameinfo.lineno
-            try:
-                source_path_str = str(source_path.relative_to(funcitem.config.rootpath))
-            except ValueError:
-                source_path_str = str(source_path)
-            location = getlocation(fixturedef.func, funcitem.config.rootpath)
-            msg = (
-                "The requested fixture has no parameter defined for test:\n"
-                f"    {funcitem.nodeid}\n\n"
-                f"Requested fixture '{fixturedef.argname}' defined in:\n"
-                f"{location}\n\n"
-                f"Requested here:\n"
-                f"{source_path_str}:{source_lineno}"
-            )
-            fail(msg, pytrace=False)
-
-    def _get_fixturestack(self) -> list[FixtureDef[Any]]:
-        values = [request._fixturedef for request in self._iter_chain()]
-        values.reverse()
-        return values
-
-
-@final
-class TopRequest(FixtureRequest):
-    """The type of the ``request`` fixture in a test function."""
-
-    def __init__(self, pyfuncitem: Function, *, _ispytest: bool = False) -> None:
-        super().__init__(
-            fixturename=None,
-            pyfuncitem=pyfuncitem,
-            arg2fixturedefs=pyfuncitem._fixtureinfo.name2fixturedefs,
-            fixture_defs={},
-            _ispytest=_ispytest,
-        )
-
-    @property
-    def _scope(self) -> Scope:
-        return Scope.Function
+    def _schedule_finalizers(
+        self, fixturedef: "FixtureDef[object]", subrequest: "SubRequest"
+    ) -> None:
+        # If fixture function failed it might have registered finalizers.
+        subrequest.node.addfinalizer(lambda: fixturedef.finish(request=subrequest))
 
     def _check_scope(
         self,
-        requested_fixturedef: FixtureDef[object],
+        argname: str,
+        invoking_scope: Scope,
         requested_scope: Scope,
     ) -> None:
-        # TopRequest always has function scope so always valid.
-        pass
+        if argname == "request":
+            return
+        if invoking_scope > requested_scope:
+            # Try to report something helpful.
+            text = "\n".join(self._factorytraceback())
+            fail(
+                f"ScopeMismatch: You tried to access the {requested_scope.value} scoped "
+                f"fixture {argname} with a {invoking_scope.value} scoped request object, "
+                f"involved factories:\n{text}",
+                pytrace=False,
+            )
 
-    @property
-    def node(self):
-        return self._pyfuncitem
+    def _factorytraceback(self) -> List[str]:
+        lines = []
+        for fixturedef in self._get_fixturestack():
+            factory = fixturedef.func
+            fs, lineno = getfslineno(factory)
+            if isinstance(fs, Path):
+                session: Session = self._pyfuncitem.session
+                p = bestrelpath(session.path, fs)
+            else:
+                p = fs
+            args = _format_args(factory)
+            lines.append("%s:%d:  def %s%s" % (p, lineno + 1, factory.__name__, args))
+        return lines
 
-    def __repr__(self) -> str:
-        return f"<FixtureRequest for {self.node!r}>"
-
-    def _fillfixtures(self) -> None:
-        item = self._pyfuncitem
-        for argname in item.fixturenames:
-            if argname not in item.funcargs:
-                item.funcargs[argname] = self.getfixturevalue(argname)
-
-    def addfinalizer(self, finalizer: Callable[[], object]) -> None:
-        self.node.addfinalizer(finalizer)
-
-
-@final
-class SubRequest(FixtureRequest):
-    """The type of the ``request`` fixture in a fixture function requested
-    (transitively) by a test function."""
-
-    def __init__(
-        self,
-        request: FixtureRequest,
-        scope: Scope,
-        param: Any,
-        param_index: int,
-        fixturedef: FixtureDef[object],
-        *,
-        _ispytest: bool = False,
-    ) -> None:
-        super().__init__(
-            pyfuncitem=request._pyfuncitem,
-            fixturename=fixturedef.argname,
-            fixture_defs=request._fixture_defs,
-            arg2fixturedefs=request._arg2fixturedefs,
-            _ispytest=_ispytest,
-        )
-        self._parent_request: Final[FixtureRequest] = request
-        self._fixturedef: Final[FixtureDef[object]] = fixturedef
-        if param is not NOTSET:
-            self.param = param
-        self.param_index: Final = param_index
-        self._scope_field: Final = scope
+    def _getscopeitem(
+        self, scope: Union[Scope, "_ScopeName"]
+    ) -> Union[nodes.Item, nodes.Collector]:
+        if isinstance(scope, str):
+            scope = Scope(scope)
         if scope is Scope.Function:
             # This might also be a non-function Item despite its attribute name.
-            node: nodes.Node | None = self._pyfuncitem
+            node: Optional[Union[nodes.Item, nodes.Collector]] = self._pyfuncitem
         elif scope is Scope.Package:
-            node = get_scope_package(self._pyfuncitem, self._fixturedef)
+            # FIXME: _fixturedef is not defined on FixtureRequest (this class),
+            # but on FixtureRequest (a subclass).
+            node = get_scope_package(self._pyfuncitem, self._fixturedef)  # type: ignore[attr-defined]
         else:
             node = get_scope_node(self._pyfuncitem, scope)
         if node is None and scope is Scope.Class:
             # Fallback to function item itself.
             node = self._pyfuncitem
-        assert node, (
-            f'Could not obtain a node for scope "{scope}" for function {self._pyfuncitem!r}'
+        assert node, 'Could not obtain a node for scope "{}" for function {!r}'.format(
+            scope, self._pyfuncitem
         )
-        self._node: Final = node
+        return node
+
+    def __repr__(self) -> str:
+        return "<FixtureRequest for %r>" % (self.node)
+
+
+@final
+class SubRequest(FixtureRequest):
+    """A sub request for handling getting a fixture from a test function/fixture."""
+
+    def __init__(
+        self,
+        request: "FixtureRequest",
+        scope: Scope,
+        param: Any,
+        param_index: int,
+        fixturedef: "FixtureDef[object]",
+        *,
+        _ispytest: bool = False,
+    ) -> None:
+        check_ispytest(_ispytest)
+        self._parent_request = request
+        self.fixturename = fixturedef.argname
+        if param is not NOTSET:
+            self.param = param
+        self.param_index = param_index
+        self._scope = scope
+        self._fixturedef = fixturedef
+        self._pyfuncitem = request._pyfuncitem
+        self._fixture_defs = request._fixture_defs
+        self._arg2fixturedefs = request._arg2fixturedefs
+        self._arg2index = request._arg2index
+        self._fixturemanager = request._fixturemanager
 
     def __repr__(self) -> str:
         return f"<SubRequest {self.fixturename!r} for {self._pyfuncitem!r}>"
 
-    @property
-    def _scope(self) -> Scope:
-        return self._scope_field
-
-    @property
-    def node(self):
-        return self._node
-
-    def _check_scope(
-        self,
-        requested_fixturedef: FixtureDef[object],
-        requested_scope: Scope,
-    ) -> None:
-        if self._scope > requested_scope:
-            # Try to report something helpful.
-            argname = requested_fixturedef.argname
-            fixture_stack = "\n".join(
-                self._format_fixturedef_line(fixturedef)
-                for fixturedef in self._get_fixturestack()
-            )
-            requested_fixture = self._format_fixturedef_line(requested_fixturedef)
-            fail(
-                f"ScopeMismatch: You tried to access the {requested_scope.value} scoped "
-                f"fixture {argname} with a {self._scope.value} scoped request object. "
-                f"Requesting fixture stack:\n{fixture_stack}\n"
-                f"Requested fixture:\n{requested_fixture}",
-                pytrace=False,
-            )
-
-    def _format_fixturedef_line(self, fixturedef: FixtureDef[object]) -> str:
-        factory = fixturedef.func
-        path, lineno = getfslineno(factory)
-        if isinstance(path, Path):
-            path = bestrelpath(self._pyfuncitem.session.path, path)
-        sig = signature(factory)
-        return f"{path}:{lineno + 1}:  def {factory.__name__}{sig}"
-
     def addfinalizer(self, finalizer: Callable[[], object]) -> None:
+        """Add finalizer/teardown function to be called after the last test
+        within the requesting test context finished execution."""
         self._fixturedef.addfinalizer(finalizer)
+
+    def _schedule_finalizers(
+        self, fixturedef: "FixtureDef[object]", subrequest: "SubRequest"
+    ) -> None:
+        # If the executing fixturedef was not explicitly requested in the argument list (via
+        # getfixturevalue inside the fixture call) then ensure this fixture def will be finished
+        # first.
+        if fixturedef.argname not in self.fixturenames:
+            fixturedef.addfinalizer(
+                functools.partial(self._fixturedef.finish, request=self)
+            )
+        super()._schedule_finalizers(fixturedef, subrequest)
 
 
 @final
@@ -972,20 +780,20 @@ class FixtureLookupError(LookupError):
     """Could not return a requested fixture (missing or invalid)."""
 
     def __init__(
-        self, argname: str | None, request: FixtureRequest, msg: str | None = None
+        self, argname: Optional[str], request: FixtureRequest, msg: Optional[str] = None
     ) -> None:
         self.argname = argname
         self.request = request
         self.fixturestack = request._get_fixturestack()
         self.msg = msg
 
-    def formatrepr(self) -> FixtureLookupErrorRepr:
-        tblines: list[str] = []
+    def formatrepr(self) -> "FixtureLookupErrorRepr":
+        tblines: List[str] = []
         addline = tblines.append
         stack = [self.request._pyfuncitem.obj]
-        stack.extend(x.func for x in self.fixturestack)
+        stack.extend(map(lambda x: x.func, self.fixturestack))
         msg = self.msg
-        if msg is not None and len(stack) > 1:
+        if msg is not None:
             # The last fixture raise an error, let's present
             # it at the requesting side.
             stack = stack[:-1]
@@ -1007,13 +815,14 @@ class FixtureLookupError(LookupError):
         if msg is None:
             fm = self.request._fixturemanager
             available = set()
-            parent = self.request._pyfuncitem.parent
-            assert parent is not None
-            for fixturedef in fm._get_all_fixture_defs_for_node(parent):
-                available.add(fixturedef.argname)
+            parentid = self.request._pyfuncitem.parent.nodeid
+            for name, fixturedefs in fm._arg2fixturedefs.items():
+                faclist = list(fm._matchfactories(fixturedefs, parentid))
+                if faclist:
+                    available.add(name)
             if self.argname in available:
-                msg = (
-                    f" recursive dependency involving fixture '{self.argname}' detected"
+                msg = " recursive dependency involving fixture '{}' detected".format(
+                    self.argname
                 )
             else:
                 msg = f"fixture '{self.argname}' not found"
@@ -1026,11 +835,11 @@ class FixtureLookupError(LookupError):
 class FixtureLookupErrorRepr(TerminalRepr):
     def __init__(
         self,
-        filename: str | os.PathLike[str],
+        filename: Union[str, "os.PathLike[str]"],
         firstlineno: int,
         tblines: Sequence[str],
         errorstring: str,
-        argname: str | None,
+        argname: Optional[str],
     ) -> None:
         self.tblines = tblines
         self.errorstring = errorstring
@@ -1045,23 +854,32 @@ class FixtureLookupErrorRepr(TerminalRepr):
         lines = self.errorstring.split("\n")
         if lines:
             tw.line(
-                f"{ExceptionInfoFormatter.fail_marker}       {lines[0].strip()}",
+                f"{FormattedExcinfo.fail_marker}       {lines[0].strip()}",
                 red=True,
             )
             for line in lines[1:]:
                 tw.line(
-                    f"{ExceptionInfoFormatter.flow_marker}       {line.strip()}",
+                    f"{FormattedExcinfo.flow_marker}       {line.strip()}",
                     red=True,
                 )
         tw.line()
-        tw.line(f"{os.fspath(self.filename)}:{self.firstlineno + 1}")
+        tw.line("%s:%d" % (os.fspath(self.filename), self.firstlineno + 1))
+
+
+def fail_fixturefunc(fixturefunc, msg: str) -> NoReturn:
+    fs, lineno = getfslineno(fixturefunc)
+    location = f"{fs}:{lineno + 1}"
+    source = _pytest._code.Source(fixturefunc)
+    fail(msg + ":\n\n" + str(source.indent()) + "\n" + location, pytrace=False)
 
 
 def call_fixture_func(
-    fixturefunc: _FixtureFunc[FixtureValue], request: FixtureRequest, kwargs
+    fixturefunc: "_FixtureFunc[FixtureValue]", request: FixtureRequest, kwargs
 ) -> FixtureValue:
-    if inspect.isgeneratorfunction(fixturefunc):
-        fixturefunc = cast(Callable[..., Generator[FixtureValue]], fixturefunc)
+    if is_generator(fixturefunc):
+        fixturefunc = cast(
+            Callable[..., Generator[FixtureValue, None, None]], fixturefunc
+        )
         generator = fixturefunc(**kwargs)
         try:
             fixture_result = next(generator)
@@ -1084,74 +902,58 @@ def _teardown_yield_fixture(fixturefunc, it) -> None:
     except StopIteration:
         pass
     else:
-        fs, lineno = getfslineno(fixturefunc)
-        fail(
-            f"fixture function has more than one 'yield':\n\n"
-            f"{Source(fixturefunc).indent()}\n"
-            f"{fs}:{lineno + 1}",
-            pytrace=False,
-        )
+        fail_fixturefunc(fixturefunc, "fixture function has more than one 'yield'")
 
 
 def _eval_scope_callable(
-    scope_callable: Callable[[str, Config], ScopeName],
+    scope_callable: "Callable[[str, Config], _ScopeName]",
     fixture_name: str,
     config: Config,
-) -> ScopeName:
+) -> "_ScopeName":
     try:
         # Type ignored because there is no typing mechanism to specify
         # keyword arguments, currently.
         result = scope_callable(fixture_name=fixture_name, config=config)  # type: ignore[call-arg]
     except Exception as e:
         raise TypeError(
-            f"Error evaluating {scope_callable} while defining fixture '{fixture_name}'.\n"
-            "Expected a function with the signature (*, fixture_name, config)"
+            "Error evaluating {} while defining fixture '{}'.\n"
+            "Expected a function with the signature (*, fixture_name, config)".format(
+                scope_callable, fixture_name
+            )
         ) from e
     if not isinstance(result, str):
         fail(
-            f"Expected {scope_callable} to return a 'str' while defining fixture '{fixture_name}', but it returned:\n"
-            f"{result!r}",
+            "Expected {} to return a 'str' while defining fixture '{}', but it returned:\n"
+            "{!r}".format(scope_callable, fixture_name, result),
             pytrace=False,
         )
     return result
 
 
+@final
 class FixtureDef(Generic[FixtureValue]):
-    """A container for a fixture definition.
-
-    Note: At this time, only explicitly documented fields and methods are
-    considered public stable API.
-    """
+    """A container for a fixture definition."""
 
     def __init__(
         self,
-        config: Config,
-        baseid: str | NotSetType | None,
+        fixturemanager: "FixtureManager",
+        baseid: Optional[str],
         argname: str,
-        func: _FixtureFunc[FixtureValue],
-        scope: Scope | ScopeName | Callable[[str, Config], ScopeName] | None,
-        params: Sequence[object] | None,
-        ids: tuple[object | None, ...] | Callable[[Any], object | None] | None = None,
-        *,
-        node: nodes.Node | NotSetType = NOTSET,
-        # only used in a deprecationwarning msg, can be removed in pytest9
-        _autouse: bool = False,
-        _ispytest: bool = False,
+        func: "_FixtureFunc[FixtureValue]",
+        scope: Union[Scope, "_ScopeName", Callable[[str, Config], "_ScopeName"], None],
+        params: Optional[Sequence[object]],
+        unittest: bool = False,
+        ids: Optional[
+            Union[Tuple[Optional[object], ...], Callable[[Any], Optional[object]]]
+        ] = None,
     ) -> None:
-        check_ispytest(_ispytest)
-        # Emit deprecation warning if deprecated baseid string is used.
-        if node is NOTSET:
-            warnings.warn(FIXTURE_BASEID_DEPRECATED.format(), stacklevel=2)
-        if baseid is NOTSET:
-            baseid = None
-        # The node where this fixture was defined, if available.
-        # Used for node-based matching which is more robust than string matching.
-        self.node: Final = node if node is not NOTSET else None
+        self._fixturemanager = fixturemanager
         # The "base" node ID for the fixture.
         #
         # This is a node ID prefix. A fixture is only available to a node (e.g.
-        # a `Function` item) if the fixture's baseid is a nodeid of a parent of
-        # node.
+        # a `Function` item) if the fixture's baseid is a parent of the node's
+        # nodeid (see the `iterparentnodeids` function for what constitutes a
+        # "parent" and a "prefix" in this context).
         #
         # For a fixture found in a Collector's object (e.g. a `Module`s module,
         # a `Class`'s class), the baseid is the Collector's nodeid.
@@ -1160,231 +962,136 @@ class FixtureDef(Generic[FixtureValue]):
         # directory path relative to the rootdir.
         #
         # For other plugins, the baseid is the empty string (always matches).
-        # When node is available, baseid is derived from node.nodeid.
-        #
-        # Deprecated: replaced by ``node``.
-        self.baseid: Final = node.nodeid if node is not NOTSET else (baseid or "")
+        self.baseid = baseid or ""
         # Whether the fixture was found from a node or a conftest in the
         # collection tree. Will be false for fixtures defined in non-conftest
         # plugins.
-        #
-        # Deprecated: kept only to back the deprecated ``has_location`` property.
-        self._has_location: Final = node is not NOTSET or baseid is not None
+        self.has_location = baseid is not None
         # The fixture factory function.
-        self.func: Final = func
+        self.func = func
         # The name by which the fixture may be requested.
-        self.argname: Final = argname
+        self.argname = argname
         if scope is None:
             scope = Scope.Function
         elif callable(scope):
-            scope = _eval_scope_callable(scope, argname, config)
+            scope = _eval_scope_callable(scope, argname, fixturemanager.config)
         if isinstance(scope, str):
             scope = Scope.from_user(
-                scope, descr=f"Fixture '{func.__name__}'", where=self.baseid
+                scope, descr=f"Fixture '{func.__name__}'", where=baseid
             )
-        self._scope: Final = scope
+        self._scope = scope
         # If the fixture is directly parametrized, the parameter values.
-        self.params: Final = params
+        self.params: Optional[Sequence[object]] = params
         # If the fixture is directly parametrized, a tuple of explicit IDs to
         # assign to the parameter values, or a callable to generate an ID given
         # a parameter value.
-        self.ids: Final = ids
+        self.ids = ids
         # The names requested by the fixtures.
-        self.argnames: Final = getfuncargnames(func, name=argname)
+        self.argnames = getfuncargnames(func, name=argname, is_method=unittest)
+        # Whether the fixture was collected from a unittest TestCase class.
+        # Note that it really only makes sense to define autouse fixtures in
+        # unittest TestCases.
+        self.unittest = unittest
         # If the fixture was executed, the current value of the fixture.
         # Can change if the fixture is executed with different parameters.
-        self.cached_result: _FixtureCachedResult[FixtureValue] | None = None
-        self._finalizers: Final[list[Callable[[], object]]] = []
-
-        # only used to emit a deprecationwarning, can be removed in pytest9
-        self._autouse = _autouse
+        self.cached_result: Optional[_FixtureCachedResult[FixtureValue]] = None
+        self._finalizers: List[Callable[[], object]] = []
 
     @property
-    def scope(self) -> ScopeName:
+    def scope(self) -> "_ScopeName":
         """Scope string, one of "function", "class", "module", "package", "session"."""
         return self._scope.value
-
-    @property
-    def has_location(self) -> bool:
-        warnings.warn(FIXTUREDEF_HAS_LOCATION_DEPRECATED.format(), stacklevel=2)
-        return self._has_location
 
     def addfinalizer(self, finalizer: Callable[[], object]) -> None:
         self._finalizers.append(finalizer)
 
     def finish(self, request: SubRequest) -> None:
-        if self.cached_result is None:
-            # Already finished. It is assumed that finalizers cannot be added in
-            # this state.
-            return
-
-        exceptions: list[BaseException] = []
-        while self._finalizers:
-            fin = self._finalizers.pop()
-            try:
-                fin()
-            except BaseException as e:
-                exceptions.append(e)
-        node = request.node
-        # Even if finalization fails, we invalidate the cached fixture
-        # value and remove all finalizers because they may be bound methods
-        # which will keep instances alive.
-        self.cached_result = None
-        self._finalizers.clear()
-        if len(exceptions) == 1:
-            raise exceptions[0]
-        elif len(exceptions) > 1:
-            msg = f'errors while tearing down fixture "{self.argname}" of {node}'
-            raise BaseExceptionGroup(msg, exceptions[::-1])
+        exc = None
+        try:
+            while self._finalizers:
+                try:
+                    func = self._finalizers.pop()
+                    func()
+                except BaseException as e:
+                    # XXX Only first exception will be seen by user,
+                    #     ideally all should be reported.
+                    if exc is None:
+                        exc = e
+            if exc:
+                raise exc
+        finally:
+            ihook = request.node.ihook
+            ihook.pytest_fixture_post_finalizer(fixturedef=self, request=request)
+            # Even if finalization fails, we invalidate the cached fixture
+            # value and remove all finalizers because they may be bound methods
+            # which will keep instances alive.
+            self.cached_result = None
+            self._finalizers = []
 
     def execute(self, request: SubRequest) -> FixtureValue:
-        """Return the value of this fixture, executing it if not cached."""
-        # Ensure that the dependent fixtures requested by this fixture are loaded.
-        # This needs to be done before checking if we have a cached value, since
-        # if a dependent fixture has their cache invalidated, e.g. due to
-        # parametrization, they finalize themselves and fixtures depending on it
-        # (which will likely include this fixture) setting `self.cached_result = None`.
-        # See #4871
-        requested_fixtures_that_should_finalize_us = []
+        # Get required arguments and register our own finish()
+        # with their finalization.
         for argname in self.argnames:
             fixturedef = request._get_active_fixturedef(argname)
-            # Saves requested fixtures in a list so we later can add our finalizer
-            # to them, ensuring that if a requested fixture gets torn down we get torn
-            # down first. This is generally handled by SetupState, but still currently
-            # needed when this fixture is not parametrized but depends on a parametrized
-            # fixture.
-            requested_fixtures_that_should_finalize_us.append(fixturedef)
+            if argname != "request":
+                # PseudoFixtureDef is only for "request".
+                assert isinstance(fixturedef, FixtureDef)
+                fixturedef.addfinalizer(functools.partial(self.finish, request=request))
 
-        # Check for (and return) cached value/exception.
+        my_cache_key = self.cache_key(request)
         if self.cached_result is not None:
-            request_cache_key = self.cache_key(request)
+            # note: comparison with `==` can fail (or be expensive) for e.g.
+            # numpy arrays (#6497).
             cache_key = self.cached_result[1]
-            try:
-                # Attempt to make a normal == check: this might fail for objects
-                # which do not implement the standard comparison (like numpy arrays -- #6497).
-                cache_hit = bool(request_cache_key == cache_key)
-            except (ValueError, RuntimeError):
-                # If the comparison raises, use 'is' as fallback.
-                cache_hit = request_cache_key is cache_key
-
-            if cache_hit:
+            if my_cache_key is cache_key:
                 if self.cached_result[2] is not None:
-                    exc, exc_tb = self.cached_result[2]
-                    raise exc.with_traceback(exc_tb)
+                    _, val, tb = self.cached_result[2]
+                    raise val.with_traceback(tb)
                 else:
-                    return self.cached_result[0]
+                    result = self.cached_result[0]
+                    return result
             # We have a previous but differently parametrized fixture instance
             # so we need to tear it down before creating a new one.
             self.finish(request)
             assert self.cached_result is None
 
-        # Add finalizer to requested fixtures we saved previously.
-        # We make sure to do this after checking for cached value to avoid
-        # adding our finalizer multiple times. (#12135)
-        finalizer = functools.partial(self.finish, request=request)
-        # Function-scoped fixtures are always torn down by SetupState at the end
-        # of each test, before any higher-scoped fixture can be torn down or
-        # invalidated, so registering with requested fixtures is not needed and
-        # would only accumulate finalizers on them (#4871).
-        # This does not hold when indirect parametrization widens the scope of
-        # the request (#15436), so the request scope has to be checked too.
-        if self._scope is not Scope.Function or request._scope is not Scope.Function:
-            for parent_fixture in requested_fixtures_that_should_finalize_us:
-                parent_fixture.addfinalizer(finalizer)
-
-        # Register the pytest_fixture_post_finalizer as the first finalizer,
-        # which is executed last.
-        assert not self._finalizers
-        self.addfinalizer(
-            lambda: request.node.ihook.pytest_fixture_post_finalizer(
-                fixturedef=self, request=request
-            )
-        )
-
         ihook = request.node.ihook
-        try:
-            # Setup the fixture, run the code in it, and cache the value
-            # in self.cached_result.
-            result: FixtureValue = ihook.pytest_fixture_setup(
-                fixturedef=self, request=request
-            )
-        finally:
-            # Schedule our finalizer, even if the setup failed.
-            request.node.addfinalizer(finalizer)
-
+        result = ihook.pytest_fixture_setup(fixturedef=self, request=request)
         return result
 
     def cache_key(self, request: SubRequest) -> object:
-        return getattr(request, "param", None)
+        return request.param_index if not hasattr(request, "param") else request.param
 
     def __repr__(self) -> str:
-        return f"<FixtureDef argname={self.argname!r} scope={self.scope!r} baseid={self.baseid!r}>"
-
-
-class RequestFixtureDef(FixtureDef[FixtureRequest]):
-    """A custom FixtureDef for the special "request" fixture.
-
-    A new one is generated on-demand whenever "request" is requested.
-    """
-
-    def __init__(self, request: FixtureRequest) -> None:
-        super().__init__(
-            config=request.config,
-            baseid=NOTSET,
-            argname="request",
-            func=lambda: request,
-            scope=Scope.Function,
-            params=None,
-            node=request.node,
-            _ispytest=True,
+        return "<FixtureDef argname={!r} scope={!r} baseid={!r}>".format(
+            self.argname, self.scope, self.baseid
         )
-        self.cached_result = (request, [0], None)
-
-    def addfinalizer(self, finalizer: Callable[[], object]) -> None:
-        pass
 
 
 def resolve_fixture_function(
     fixturedef: FixtureDef[FixtureValue], request: FixtureRequest
-) -> _FixtureFunc[FixtureValue]:
+) -> "_FixtureFunc[FixtureValue]":
     """Get the actual callable that can be called to obtain the fixture
-    value."""
-
-    def __tracebackhide__(e):
-        return issubclass(e.type, CLASS_FIXTURE_INSTANCE_METHOD.category)
-
+    value, dealing with unittest-specific instances and bound methods."""
     fixturefunc = fixturedef.func
-    # The fixture function needs to be bound to the actual
-    # request.instance so that code working with "fixturedef" behaves
-    # as expected.
-    instance = request.instance
-
-    if fixturedef._scope >= Scope.Class:
-        # Check if fixture is an instance method (bound to instance, not class)
-        if hasattr(fixturefunc, "__self__"):
-            bound_to = fixturefunc.__self__
-            # classmethod: bound_to is the class itself (a type)
-            # instance method: bound_to is an instance (not a type)
-            if not isinstance(bound_to, type):
-                warnings.warn(
-                    CLASS_FIXTURE_INSTANCE_METHOD.format(
-                        scope=fixturedef._scope.name.capitalize(),
-                        fixturename=request.fixturename,
-                    ),
-                    stacklevel=2,
-                )
-
-    if instance is not None:
-        # Handle the case where fixture is defined not in a test class, but some other class
-        # (for example a plugin class with a fixture), see #2270.
-        if hasattr(fixturefunc, "__self__") and not isinstance(
-            instance,
-            fixturefunc.__self__.__class__,
-        ):
-            return fixturefunc
-        fixturefunc = getimfunc(fixturedef.func)
-        if fixturefunc != fixturedef.func:
-            fixturefunc = fixturefunc.__get__(instance)
+    if fixturedef.unittest:
+        if request.instance is not None:
+            # Bind the unbound method to the TestCase instance.
+            fixturefunc = fixturedef.func.__get__(request.instance)  # type: ignore[union-attr]
+    else:
+        # The fixture function needs to be bound to the actual
+        # request.instance so that code working with "fixturedef" behaves
+        # as expected.
+        if request.instance is not None:
+            # Handle the case where fixture is defined not in a test class, but some other class
+            # (for example a plugin class with a fixture), see #2270.
+            if hasattr(fixturefunc, "__self__") and not isinstance(
+                request.instance, fixturefunc.__self__.__class__  # type: ignore[union-attr]
+            ):
+                return fixturefunc
+            fixturefunc = getimfunc(fixturedef.func)
+            if fixturefunc != fixturedef.func:
+                fixturefunc = fixturefunc.__get__(request.instance)  # type: ignore[union-attr]
     return fixturefunc
 
 
@@ -1394,164 +1101,146 @@ def pytest_fixture_setup(
     """Execution of fixture setup."""
     kwargs = {}
     for argname in fixturedef.argnames:
-        kwargs[argname] = request.getfixturevalue(argname)
+        fixdef = request._get_active_fixturedef(argname)
+        assert fixdef.cached_result is not None
+        result, arg_cache_key, exc = fixdef.cached_result
+        request._check_scope(argname, request._scope, fixdef._scope)
+        kwargs[argname] = result
 
     fixturefunc = resolve_fixture_function(fixturedef, request)
     my_cache_key = fixturedef.cache_key(request)
-
-    if inspect.isasyncgenfunction(fixturefunc) or inspect.iscoroutinefunction(
-        fixturefunc
-    ):
-        auto_str = " with autouse=True" if fixturedef._autouse else ""
-        fail(
-            f"{request.node.name!r} requested an async fixture {request.fixturename!r}{auto_str}, "
-            "with no plugin or hook that handled it. This is an error, as pytest does not natively support it.\n"
-            "See: https://docs.pytest.org/en/stable/deprecations.html#sync-test-depending-on-async-fixture",
-            pytrace=False,
-        )
-
     try:
         result = call_fixture_func(fixturefunc, request, kwargs)
-    except TEST_OUTCOME as e:
-        if isinstance(e, skip.Exception):
-            # The test requested a fixture which caused a skip.
-            # Don't show the fixture as the skip location, as then the user
-            # wouldn't know which test skipped.
-            e._use_item_location = True
-        fixturedef.cached_result = (None, my_cache_key, (e, e.__traceback__))
+    except TEST_OUTCOME:
+        exc_info = sys.exc_info()
+        assert exc_info[0] is not None
+        fixturedef.cached_result = (None, my_cache_key, exc_info)
         raise
     fixturedef.cached_result = (result, my_cache_key, None)
     return result
 
 
+def _ensure_immutable_ids(
+    ids: Optional[Union[Sequence[Optional[object]], Callable[[Any], Optional[object]]]]
+) -> Optional[Union[Tuple[Optional[object], ...], Callable[[Any], Optional[object]]]]:
+    if ids is None:
+        return None
+    if callable(ids):
+        return ids
+    return tuple(ids)
+
+
+def _params_converter(
+    params: Optional[Iterable[object]],
+) -> Optional[Tuple[object, ...]]:
+    return tuple(params) if params is not None else None
+
+
+def wrap_function_to_error_out_if_called_directly(
+    function: FixtureFunction,
+    fixture_marker: "FixtureFunctionMarker",
+) -> FixtureFunction:
+    """Wrap the given fixture function so we can raise an error about it being called directly,
+    instead of used as an argument in a test function."""
+    message = (
+        'Fixture "{name}" called directly. Fixtures are not meant to be called directly,\n'
+        "but are created automatically when test functions request them as parameters.\n"
+        "See https://docs.pytest.org/en/stable/explanation/fixtures.html for more information about fixtures, and\n"
+        "https://docs.pytest.org/en/stable/deprecations.html#calling-fixtures-directly about how to update your code."
+    ).format(name=fixture_marker.name or function.__name__)
+
+    @functools.wraps(function)
+    def result(*args, **kwargs):
+        fail(message, pytrace=False)
+
+    # Keep reference to the original function in our own custom attribute so we don't unwrap
+    # further than this point and lose useful wrappings like @mock.patch (#3774).
+    result.__pytest_wrapped__ = _PytestWrapper(function)  # type: ignore[attr-defined]
+
+    return cast(FixtureFunction, result)
+
+
 @final
-@dataclasses.dataclass(frozen=True)
+@attr.s(frozen=True, auto_attribs=True)
 class FixtureFunctionMarker:
-    scope: ScopeName | Callable[[str, Config], ScopeName]
-    params: tuple[object, ...] | None
+    scope: "Union[_ScopeName, Callable[[str, Config], _ScopeName]]"
+    params: Optional[Tuple[object, ...]] = attr.ib(converter=_params_converter)
     autouse: bool = False
-    ids: tuple[object | None, ...] | Callable[[Any], object | None] | None = None
-    name: str | None = None
+    ids: Optional[
+        Union[Tuple[Optional[object], ...], Callable[[Any], Optional[object]]]
+    ] = attr.ib(
+        default=None,
+        converter=_ensure_immutable_ids,
+    )
+    name: Optional[str] = None
 
-    _ispytest: dataclasses.InitVar[bool] = False
-
-    def __post_init__(self, _ispytest: bool) -> None:
-        check_ispytest(_ispytest)
-
-    def __call__(self, function: FixtureFunction) -> FixtureFunctionDefinition:
+    def __call__(self, function: FixtureFunction) -> FixtureFunction:
         if inspect.isclass(function):
             raise ValueError("class fixtures not supported (maybe in the future)")
 
-        if isinstance(function, FixtureFunctionDefinition):
+        if getattr(function, "_pytestfixturefunction", False):
             raise ValueError(
-                f"@pytest.fixture is being applied more than once to the same function {function.__name__!r}"
+                "fixture is being applied more than once to the same function"
             )
 
-        if hasattr(function, "pytestmark"):
-            fail(
-                "Marks cannot be applied to fixtures.\n"
-                "See docs: https://docs.pytest.org/en/stable/deprecations.html#applying-a-mark-to-a-fixture-function"
-            )
-
-        fixture_definition = FixtureFunctionDefinition(
-            function=function, fixture_function_marker=self, _ispytest=True
-        )
+        function = wrap_function_to_error_out_if_called_directly(function, self)
 
         name = self.name or function.__name__
         if name == "request":
             location = getlocation(function)
             fail(
-                f"'request' is a reserved word for fixtures, use another name:\n  {location}",
+                "'request' is a reserved word for fixtures, use another name:\n  {}".format(
+                    location
+                ),
                 pytrace=False,
             )
 
-        return fixture_definition
-
-
-# TODO: paramspec/return type annotation tracking and storing
-class FixtureFunctionDefinition:
-    def __init__(
-        self,
-        *,
-        function: Callable[..., Any],
-        fixture_function_marker: FixtureFunctionMarker,
-        instance: object | None = None,
-        _ispytest: bool = False,
-    ) -> None:
-        check_ispytest(_ispytest)
-        self.name = fixture_function_marker.name or function.__name__
-        # In order to show the function that this fixture contains in messages.
-        # Set the __name__ to be same as the function __name__ or the given fixture name.
-        self.__name__ = self.name
-        self._fixture_function_marker = fixture_function_marker
-        if instance is not None:
-            self._fixture_function = cast(
-                Callable[..., Any], function.__get__(instance)
-            )
-        else:
-            self._fixture_function = function
-        functools.update_wrapper(self, function)
-
-    def __repr__(self) -> str:
-        return f"<pytest_fixture({self._fixture_function})>"
-
-    def __get__(
-        self, instance: object, owner: type | None = None
-    ) -> FixtureFunctionDefinition:
-        """Behave like a method if the function it was applied to was a method."""
-        return FixtureFunctionDefinition(
-            function=self._fixture_function,
-            fixture_function_marker=self._fixture_function_marker,
-            instance=instance,
-            _ispytest=True,
-        )
-
-    def __call__(self, *args: Any, **kwds: Any) -> Any:
-        message = (
-            f'Fixture "{self.name}" called directly. Fixtures are not meant to be called directly,\n'
-            "but are created automatically when test functions request them as parameters.\n"
-            "See https://docs.pytest.org/en/stable/explanation/fixtures.html for more information about fixtures, and\n"
-            "https://docs.pytest.org/en/stable/deprecations.html#calling-fixtures-directly"
-        )
-        fail(message, pytrace=False)
-
-    def _get_wrapped_function(self) -> Callable[..., Any]:
-        return self._fixture_function
+        # Type ignored because https://github.com/python/mypy/issues/2087.
+        function._pytestfixturefunction = self  # type: ignore[attr-defined]
+        return function
 
 
 @overload
 def fixture(
-    fixture_function: Callable[..., object],
+    fixture_function: FixtureFunction,
     *,
-    scope: ScopeName | Callable[[str, Config], ScopeName] = ...,
-    params: Iterable[object] | None = ...,
+    scope: "Union[_ScopeName, Callable[[str, Config], _ScopeName]]" = ...,
+    params: Optional[Iterable[object]] = ...,
     autouse: bool = ...,
-    ids: Sequence[object | None] | Callable[[Any], object | None] | None = ...,
-    name: str | None = ...,
-) -> FixtureFunctionDefinition: ...
+    ids: Optional[
+        Union[Sequence[Optional[object]], Callable[[Any], Optional[object]]]
+    ] = ...,
+    name: Optional[str] = ...,
+) -> FixtureFunction:
+    ...
 
 
 @overload
 def fixture(
     fixture_function: None = ...,
     *,
-    scope: ScopeName | Callable[[str, Config], ScopeName] = ...,
-    params: Iterable[object] | None = ...,
+    scope: "Union[_ScopeName, Callable[[str, Config], _ScopeName]]" = ...,
+    params: Optional[Iterable[object]] = ...,
     autouse: bool = ...,
-    ids: Sequence[object | None] | Callable[[Any], object | None] | None = ...,
-    name: str | None = None,
-) -> FixtureFunctionMarker: ...
+    ids: Optional[
+        Union[Sequence[Optional[object]], Callable[[Any], Optional[object]]]
+    ] = ...,
+    name: Optional[str] = None,
+) -> FixtureFunctionMarker:
+    ...
 
 
 def fixture(
-    fixture_function: FixtureFunction | None = None,
+    fixture_function: Optional[FixtureFunction] = None,
     *,
-    scope: ScopeName | Callable[[str, Config], ScopeName] = "function",
-    params: Iterable[object] | None = None,
+    scope: "Union[_ScopeName, Callable[[str, Config], _ScopeName]]" = "function",
+    params: Optional[Iterable[object]] = None,
     autouse: bool = False,
-    ids: Sequence[object | None] | Callable[[Any], object | None] | None = None,
-    name: str | None = None,
-) -> FixtureFunctionMarker | FixtureFunctionDefinition:
+    ids: Optional[
+        Union[Sequence[Optional[object]], Callable[[Any], Optional[object]]]
+    ] = None,
+    name: Optional[str] = None,
+) -> Union[FixtureFunctionMarker, FixtureFunction]:
     """Decorator to mark a fixture factory function.
 
     This decorator can be used, with or without parameters, to define a
@@ -1604,11 +1293,10 @@ def fixture(
     """
     fixture_marker = FixtureFunctionMarker(
         scope=scope,
-        params=tuple(params) if params is not None else None,
+        params=params,
         autouse=autouse,
-        ids=None if ids is None else ids if callable(ids) else tuple(ids),
+        ids=ids,
         name=name,
-        _ispytest=True,
     )
 
     # Direct decoration.
@@ -1618,10 +1306,6 @@ def fixture(
     return fixture_marker
 
 
-@deprecated(
-    "@pytest.yield_fixture is deprecated. Use @pytest.fixture instead; they are the same.",
-    category=None,  # We have our own runtime warning logic
-)
 def yield_fixture(
     fixture_function=None,
     *args,
@@ -1636,7 +1320,7 @@ def yield_fixture(
     .. deprecated:: 3.0
         Use :py:func:`pytest.fixture` directly instead.
     """
-    warnings.warn(YIELD_FIXTURE.format(), stacklevel=2)
+    warnings.warn(YIELD_FIXTURE, stacklevel=2)
     return fixture(
         fixture_function,
         *args,
@@ -1656,7 +1340,7 @@ def pytestconfig(request: FixtureRequest) -> Config:
     Example::
 
         def test_foo(pytestconfig):
-            if pytestconfig.get_verbosity() > 0:
+            if pytestconfig.getoption("verbose") > 0:
                 ...
 
     """
@@ -1670,102 +1354,6 @@ def pytest_addoption(parser: Parser) -> None:
         default=[],
         help="List of default fixtures to be used with this project",
     )
-    group = parser.getgroup("general")
-    group.addoption(
-        "--fixtures",
-        "--funcargs",
-        action="store_true",
-        dest="showfixtures",
-        default=False,
-        help="Show available fixtures, sorted by plugin appearance "
-        "(fixtures with leading '_' are only shown with '-v')",
-    )
-    group.addoption(
-        "--fixtures-per-test",
-        action="store_true",
-        dest="show_fixtures_per_test",
-        default=False,
-        help="Show fixtures per test",
-    )
-
-
-def pytest_cmdline_main(config: Config) -> int | ExitCode | None:
-    if config.option.showfixtures:
-        showfixtures(config)
-        return 0
-    if config.option.show_fixtures_per_test:
-        show_fixtures_per_test(config)
-        return 0
-    return None
-
-
-def _resolve_args_directness(
-    argnames: Sequence[str],
-    indirect: bool | Sequence[str],
-    nodeid: str,
-) -> dict[str, Literal["indirect", "direct"]]:
-    """Resolve if each parametrized argument must be considered an indirect
-    parameter to a fixture of the same name, or a direct parameter to the
-    parametrized function, based on the ``indirect`` parameter of the
-    parametrize() call.
-
-    :param argnames:
-        List of argument names passed to ``parametrize()``.
-    :param indirect:
-        Same as the ``indirect`` parameter of ``parametrize()``.
-    :param nodeid:
-        Node ID to which the parametrization is applied.
-    :returns:
-        A dict mapping each arg name to either "indirect" or "direct".
-    """
-    arg_directness: dict[str, Literal["indirect", "direct"]]
-    if isinstance(indirect, bool):
-        arg_directness = dict.fromkeys(argnames, "indirect" if indirect else "direct")
-    elif isinstance(indirect, Sequence):
-        arg_directness = dict.fromkeys(argnames, "direct")
-        for arg in indirect:
-            if arg not in argnames:
-                fail(
-                    f"In {nodeid}: indirect fixture '{arg}' doesn't exist",
-                    pytrace=False,
-                )
-            arg_directness[arg] = "indirect"
-    else:
-        fail(
-            f"In {nodeid}: expected Sequence or boolean for indirect, got {type(indirect).__name__}",
-            pytrace=False,
-        )
-    return arg_directness
-
-
-def _get_direct_parametrize_args(node: nodes.Node) -> set[str]:
-    """Return all direct parametrization arguments of a node, so we don't
-    mistake them for fixtures.
-
-    Check https://github.com/pytest-dev/pytest/issues/5036.
-
-    These things are done later as well when dealing with parametrization
-    so this could be improved.
-    """
-    parametrize_argnames: set[str] = set()
-    for marker in node.iter_markers(name="parametrize"):
-        indirect = marker.kwargs.get("indirect", False)
-        p_argnames, _ = ParameterSet._parse_parametrize_args(
-            *marker.args, **marker.kwargs
-        )
-        p_directness = _resolve_args_directness(p_argnames, indirect, node.nodeid)
-        parametrize_argnames.update(
-            argname
-            for argname, directness in p_directness.items()
-            if directness == "direct"
-        )
-    return parametrize_argnames
-
-
-def deduplicate_names(*seqs: Iterable[str]) -> tuple[str, ...]:
-    """De-duplicate the sequence of names while keeping the original order."""
-    # Ideally we would use a set, but it does not preserve insertion order.
-    return tuple(dict.fromkeys(name for seq in seqs for name in seq))
 
 
 class FixtureManager:
@@ -1785,7 +1373,7 @@ class FixtureManager:
     relevant for a particular function. An initial list of fixtures is
     assembled like this:
 
-    - config-defined usefixtures
+    - ini-defined usefixtures
     - autouse-marked fixtures along the collection chain up from the function
     - usefixtures markers at module/class/function level
     - test function funcargs
@@ -1799,191 +1387,92 @@ class FixtureManager:
     by a lookup of their FuncFixtureInfo.
     """
 
-    def __init__(self, session: Session) -> None:
+    FixtureLookupError = FixtureLookupError
+    FixtureLookupErrorRepr = FixtureLookupErrorRepr
+
+    def __init__(self, session: "Session") -> None:
         self.session = session
         self.config: Config = session.config
-        # Maps a fixture name (argname) to all of the FixtureDefs in the test
-        # suite/plugins defined with this name.
-        # For each name, there is a mapping from a Node to the fixtures with the
-        # name registered under that Node. The node determines the FixtureDef's
-        # visibility (equal to the fixturedef.node).
-        # Populated by parsefactories().
-        self._arg2node2fixturedefs: Final[
-            dict[str, dict[nodes.Node, list[FixtureDef[Any]]]]
-        ] = {}
-        # Legacy fallback, for plugins still using the deprecated nodeid-based
-        # API without a node reference.
-        # Part of FIXTURE_NODEID_DEPRECATED deprecation.
-        self._arg2nodeid2fixturedefs: Final[
-            dict[str, dict[str, list[FixtureDef[Any]]]]
-        ] = {}
-        # A mapping from a node to a list of autouse fixture names it defines.
-        # The Session entry holds global usefixtures from config.
-        self._node_autousenames: Final[dict[nodes.Node, list[str]]] = {
-            session: list(self.config.getini("usefixtures")),
+        self._arg2fixturedefs: Dict[str, List[FixtureDef[Any]]] = {}
+        self._holderobjseen: Set[object] = set()
+        # A mapping from a nodeid to a list of autouse fixtures it defines.
+        self._nodeid_autousenames: Dict[str, List[str]] = {
+            "": self.config.getini("usefixtures"),
         }
-        # Legacy fallback: nodeid string -> autouse names, for plugins still
-        # using the deprecated nodeid-based API without a node reference.
-        # Part of FIXTURE_NODEID_DEPRECATED deprecation.
-        self._nodeid_autousenames: Final[dict[str, list[str]]] = {}
-        # Pending conftest modules waiting to be parsed when their Directory is collected.
-        # Maps directory path -> conftest plugin module.
-        self._pending_conftests: Final[dict[Path, object]] = {}
         session.config.pluginmanager.register(self, "funcmanage")
-        # Flush initial conftests from directories above rootpath immediately.
-        # These will never get a Directory collector, so they need Session scope.
-        # This must happen here (not in pytest_make_collect_report) because
-        # collection may fail before Session collection starts (e.g. bad args).
-        self._flush_pending_conftests_to_session(session)
+
+    def _get_direct_parametrize_args(self, node: nodes.Node) -> List[str]:
+        """Return all direct parametrization arguments of a node, so we don't
+        mistake them for fixtures.
+
+        Check https://github.com/pytest-dev/pytest/issues/5036.
+
+        These things are done later as well when dealing with parametrization
+        so this could be improved.
+        """
+        parametrize_argnames: List[str] = []
+        for marker in node.iter_markers(name="parametrize"):
+            if not marker.kwargs.get("indirect", False):
+                p_argnames, _ = ParameterSet._parse_parametrize_args(
+                    *marker.args, **marker.kwargs
+                )
+                parametrize_argnames.extend(p_argnames)
+
+        return parametrize_argnames
 
     def getfixtureinfo(
-        self,
-        node: nodes.Item,
-        func: Callable[..., object] | None,
-        cls: type | None,
+        self, node: nodes.Node, func, cls, funcargs: bool = True
     ) -> FuncFixtureInfo:
-        """Calculate the :class:`FuncFixtureInfo` for an item.
-
-        If ``func`` is None, or if the item sets an attribute
-        ``nofuncargs = True``, then ``func`` is not examined at all.
-
-        :param node:
-            The item requesting the fixtures.
-        :param func:
-            The item's function.
-        :param cls:
-            If the function is a method, the method's class.
-        """
-        if func is not None and not getattr(node, "nofuncargs", False):
+        if funcargs and not getattr(node, "nofuncargs", False):
             argnames = getfuncargnames(func, name=node.name, cls=cls)
         else:
             argnames = ()
-        usefixturesnames = self._getusefixturesnames(node)
-        autousenames = self._getautousenames(node)
-        initialnames = deduplicate_names(autousenames, usefixturesnames, argnames)
 
-        direct_parametrize_args = _get_direct_parametrize_args(node)
-
-        names_closure, arg2fixturedefs = self.getfixtureclosure(
-            parentnode=node,
-            initialnames=initialnames,
-            ignore_args=direct_parametrize_args,
+        usefixtures = tuple(
+            arg for mark in node.iter_markers(name="usefixtures") for arg in mark.args
         )
-
+        initialnames = usefixtures + argnames
+        fm = node.session._fixturemanager
+        initialnames, names_closure, arg2fixturedefs = fm.getfixtureclosure(
+            initialnames, node, ignore_args=self._get_direct_parametrize_args(node)
+        )
         return FuncFixtureInfo(argnames, initialnames, names_closure, arg2fixturedefs)
 
-    def pytest_plugin_registered(self, plugin: _PluggyPlugin, plugin_name: str) -> None:
-        # Fixtures defined in conftest plugins are only visible to within the
-        # conftest's directory. This is unlike fixtures in non-conftest plugins
-        # which have global visibility. Conftest fixtures are deferred until
-        # their Directory is collected, so we can use the Directory's nodeid.
-        if plugin_name and plugin_name.endswith("conftest.py"):
-            # Note: we explicitly do *not* use `plugin.__file__` here -- The
-            # difference is that plugin_name has the correct capitalization on
-            # case-insensitive systems (Windows) and other normalization issues
-            # (issue #11816).
-            conftestpath = absolutepath(plugin_name)
-            conftest_dir = conftestpath.parent
-            # Store conftest for deferred parsing when its Directory is collected.
-            self._pending_conftests[conftest_dir] = plugin
+    def pytest_plugin_registered(self, plugin: _PluggyPlugin) -> None:
+        nodeid = None
+        try:
+            p = absolutepath(plugin.__file__)  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
         else:
-            # Non-conftest plugins have global visibility.
-            self.parsefactories(holder=plugin, node=self.session)
+            # Construct the base nodeid which is later used to check
+            # what fixtures are visible for particular tests (as denoted
+            # by their test id).
+            if p.name.startswith("conftest.py"):
+                try:
+                    nodeid = str(p.parent.relative_to(self.config.rootpath))
+                except ValueError:
+                    nodeid = ""
+                if nodeid == ".":
+                    nodeid = ""
+                if os.sep != nodes.SEP:
+                    nodeid = nodeid.replace(os.sep, nodes.SEP)
 
-    @hookimpl(wrapper=True)
-    def pytest_make_collect_report(
-        self, collector: nodes.Collector
-    ) -> Generator[None, CollectReport, CollectReport]:
-        result = yield
-        if isinstance(collector, nodes.Directory):
-            plugin = self._pending_conftests.pop(collector.path, None)
-            if plugin is not None:
-                # A conftest located in the rootdir historically got an empty
-                # baseid (matching the whole collection tree), so its fixtures
-                # stayed visible even to items collected from outside the
-                # rootdir. Keep that behavior by attaching it to the Session
-                # instead of this Directory node (#14683).
-                scope_node = (
-                    self.session
-                    if collector.path == self.config.rootpath
-                    else collector
-                )
-                self.parsefactories(holder=plugin, node=scope_node)
-        return result
+        self.parsefactories(plugin, nodeid)
 
-    def _flush_pending_conftests_to_session(self, session: Session) -> None:
-        """Assign Session scope to initial conftests whose fixtures should be
-        visible to the entire collection tree.
-
-        This covers the conftests that, with the nodeid-based scoping used
-        before pytest 9.1, ended up with an empty baseid (which matches every
-        collected item) and were therefore visible session-wide:
-
-        * Conftests in directories above the rootdir. These never get their own
-          Directory collector, so they cannot be scoped to one.
-        * The conftest located directly in the rootdir. It used to get an empty
-          baseid, so its fixtures were available even to items collected from
-          *outside* the rootdir -- e.g. when a parent of the rootdir is passed
-          as a collection argument. Attach it to the Session to preserve that
-          behavior (regression in #14683).
-        """
-        rootpath = session.config.rootpath
-        orphaned: list[tuple[Path, object]] = []
-        for conftest_dir, plugin in list(self._pending_conftests.items()):
-            # Conftests outside of the rootdir never get a Directory collector.
-            try:
-                conftest_dir.relative_to(rootpath)
-            except ValueError:
-                orphaned.append((conftest_dir, plugin))
-                continue
-            # The rootdir conftest used to have an empty baseid (matches all).
-            if conftest_dir == rootpath:
-                orphaned.append((conftest_dir, plugin))
-        for conftest_dir, plugin in orphaned:
-            del self._pending_conftests[conftest_dir]
-            self.parsefactories(holder=plugin, node=session)
-
-    def pytest_collection_finish(self) -> None:
-        """Clean up any conftests that were never collected by a Directory.
-
-        After __init__ flushes above-rootdir conftests and collection pops
-        under-rootdir ones, remaining entries mean collection was interrupted
-        (e.g. UsageError for a bad path). These conftests' fixtures aren't
-        needed since their directories' tests weren't collected either.
-        """
-        self._pending_conftests.clear()
-
-    def _getautousenames(self, node: nodes.Node) -> Iterator[str]:
-        """Return the names of autouse fixtures visible to node."""
-        for parentnode in node.listchain():
-            basenames = self._node_autousenames.get(parentnode)
+    def _getautousenames(self, nodeid: str) -> Iterator[str]:
+        """Return the names of autouse fixtures applicable to nodeid."""
+        for parentnodeid in nodes.iterparentnodeids(nodeid):
+            basenames = self._nodeid_autousenames.get(parentnodeid)
             if basenames:
                 yield from basenames
-            # Legacy fallback: check string-based nodeid autouse names.
-            nodeid_basenames = self._nodeid_autousenames.get(parentnode.nodeid)
-            if nodeid_basenames:
-                yield from nodeid_basenames
-
-    def _getusefixturesnames(self, node: nodes.Item) -> Iterator[str]:
-        """Return the names of usefixtures fixtures visible to node."""
-        # A base class' usefixtures keep being requested before a subclass'.
-        for marker_node, mark in node._iter_markers_with_node(
-            name="usefixtures", order=nodes.MarkerOrder.STORED
-        ):
-            if not mark.args:
-                marker_node.warn(
-                    PytestWarning(
-                        f"usefixtures() in {node.nodeid} without arguments has no effect"
-                    )
-                )
-            yield from mark.args
 
     def getfixtureclosure(
         self,
+        fixturenames: Tuple[str, ...],
         parentnode: nodes.Node,
-        initialnames: tuple[str, ...],
-        ignore_args: AbstractSet[str],
-    ) -> tuple[list[str], dict[str, Sequence[FixtureDef[Any]]]]:
+        ignore_args: Sequence[str] = (),
+    ) -> Tuple[Tuple[str, ...], List[str], Dict[str, Sequence[FixtureDef[Any]]]]:
         # Collect the closure of all fixtures, starting with the given
         # fixturenames as the initial set.  As we have to visit all
         # factory definitions anyway, we also return an arg2fixturedefs
@@ -1991,20 +1480,34 @@ class FixtureManager:
         # to re-discover fixturedefs again for each fixturename
         # (discovering matching fixtures for a given name/node is expensive).
 
-        arg2fixturedefs: dict[str, Sequence[FixtureDef[Any]]] = {}
+        parentid = parentnode.nodeid
+        fixturenames_closure = list(self._getautousenames(parentid))
 
-        def getfixturedefs(argname: str) -> Sequence[FixtureDef[Any]] | None:
-            if argname in ignore_args:
-                return None
+        def merge(otherlist: Iterable[str]) -> None:
+            for arg in otherlist:
+                if arg not in fixturenames_closure:
+                    fixturenames_closure.append(arg)
 
-            fixturedefs = arg2fixturedefs.get(argname)
-            if not fixturedefs:
-                fixturedefs = self.getfixturedefs(argname, parentnode)
-                if not fixturedefs:
-                    # Fixture not defined or not visible (will error during runtest).
-                    return None
-                arg2fixturedefs[argname] = fixturedefs
-            return fixturedefs
+        merge(fixturenames)
+
+        # At this point, fixturenames_closure contains what we call "initialnames",
+        # which is a set of fixturenames the function immediately requests. We
+        # need to return it as well, so save this.
+        initialnames = tuple(fixturenames_closure)
+
+        arg2fixturedefs: Dict[str, Sequence[FixtureDef[Any]]] = {}
+        lastlen = -1
+        while lastlen != len(fixturenames_closure):
+            lastlen = len(fixturenames_closure)
+            for argname in fixturenames_closure:
+                if argname in ignore_args:
+                    continue
+                if argname in arg2fixturedefs:
+                    continue
+                fixturedefs = self.getfixturedefs(argname, parentid)
+                if fixturedefs:
+                    arg2fixturedefs[argname] = fixturedefs
+                    merge(fixturedefs[-1].argnames)
 
         def sort_by_scope(arg_name: str) -> Scope:
             try:
@@ -2014,18 +1517,10 @@ class FixtureManager:
             else:
                 return fixturedefs[-1]._scope
 
-        fixturenames_closure = sorted(
-            traverse_fixture_closure(
-                initialnames,
-                getfixturedefs=getfixturedefs,
-            ),
-            key=sort_by_scope,
-            reverse=True,
-        )
+        fixturenames_closure.sort(key=sort_by_scope, reverse=True)
+        return initialnames, fixturenames_closure, arg2fixturedefs
 
-        return fixturenames_closure, arg2fixturedefs
-
-    def pytest_generate_tests(self, metafunc: Metafunc) -> None:
+    def pytest_generate_tests(self, metafunc: "Metafunc") -> None:
         """Generate new tests based on parametrized fixtures used by the given metafunc"""
 
         def get_parametrize_mark_argnames(mark: Mark) -> Sequence[str]:
@@ -2034,7 +1529,11 @@ class FixtureManager:
 
         for argname in metafunc.fixturenames:
             # Get the FixtureDefs for the argname.
-            fixture_defs = metafunc._arg2fixturedefs.get(argname, ())
+            fixture_defs = metafunc._arg2fixturedefs.get(argname)
+            if not fixture_defs:
+                # Will raise FixtureLookupError at setup time if not parametrized somewhere
+                # else (e.g @pytest.mark.parametrize)
+                continue
 
             # If the test itself parametrizes using this argname, give it
             # precedence.
@@ -2061,572 +1560,98 @@ class FixtureManager:
                     break
 
                 # Not requesting the overridden super fixture, stop.
-                #
-                # TODO: Handle the case where the super-fixture is transitively
-                # requested (see #7737 and the xfail'd test
-                # test_override_parametrized_fixture_via_transitive_fixture).
                 if argname not in fixturedef.argnames:
                     break
 
                 # Try next super fixture, if any.
 
-    def pytest_collection_modifyitems(self, items: list[nodes.Item]) -> None:
+    def pytest_collection_modifyitems(self, items: List[nodes.Item]) -> None:
         # Separate parametrized setups.
         items[:] = reorder_items(items)
 
-    def _register_fixture(
-        self,
-        *,
-        name: str,
-        func: _FixtureFunc[object],
-        nodeid: str | NotSetType | None = NOTSET,
-        scope: Scope | ScopeName | Callable[[str, Config], ScopeName] = "function",
-        params: Sequence[object] | None = None,
-        ids: tuple[object | None, ...] | Callable[[Any], object | None] | None = None,
-        autouse: bool = False,
-        node: nodes.Node | NotSetType = NOTSET,
-    ) -> None:
-        """Register a fixture
-
-        :param name:
-            The fixture's name.
-        :param func:
-            The fixture's implementation function.
-        :param nodeid:
-            The visibility of the fixture (deprecated, use node instead).
-            The fixture will be available to the node with this nodeid and
-            its children in the collection tree. None means global visibility.
-        :param node:
-            The node where the fixture is defined (preferred over nodeid).
-            When provided, enables node-based matching which is more robust.
-        :param scope:
-            The fixture's scope.
-        :param params:
-            The fixture's parametrization params.
-        :param ids:
-            The fixture's IDs.
-        :param autouse:
-            Whether this is an autouse fixture.
-        """
-        # Emit deprecation warning if nodeid string.
-        if nodeid is not NOTSET or node is NOTSET:
-            warnings.warn(FIXTURE_NODEID_DEPRECATED.format(), stacklevel=2)
-        fixture_def = FixtureDef(
-            config=self.config,
-            baseid=nodeid,
-            argname=name,
-            func=func,
-            scope=scope,
-            params=params,
-            ids=ids,
-            _ispytest=True,
-            _autouse=autouse,
-            node=node,
-        )
-
-        if node is not NOTSET:
-            node2fixturedefs = self._arg2node2fixturedefs.setdefault(name, {})
-            node2fixturedefs.setdefault(node, []).insert(0, fixture_def)
-        elif nodeid is not NOTSET and nodeid is not None:
-            nodeid2fixturedefs = self._arg2nodeid2fixturedefs.setdefault(name, {})
-            nodeid2fixturedefs.setdefault(nodeid, []).insert(0, fixture_def)
-        else:
-            # Global plugin autouse fixtures go under Session.
-            node2fixturedefs = self._arg2node2fixturedefs.setdefault(name, {})
-            node2fixturedefs.setdefault(self.session, []).insert(0, fixture_def)
-        if autouse:
-            if node is not NOTSET:
-                self._node_autousenames.setdefault(node, []).append(name)
-            elif nodeid is not NOTSET and nodeid is not None:
-                # Legacy: plugin passed nodeid string without node reference.
-                self._nodeid_autousenames.setdefault(nodeid, []).append(name)
-            else:
-                # Global plugin autouse fixtures go under Session.
-                self._node_autousenames.setdefault(self.session, []).append(name)
-
-    def _lookup_in_type_dict(
-        self, owner: type | types.ModuleType, name: str
-    ) -> object | None:
-        """Return ``name`` from ``owner``'s ``__dict__`` without invoking descriptors.
-
-        For classes, walks the MRO so inherited ``staticmethod`` /
-        ``classmethod`` wrappers are visible. ``getattr`` / descriptor
-        ``__get__`` would hide those wrappers (bound methods, or the bare
-        :class:`FixtureFunctionDefinition` under a ``staticmethod``).
-        """
-        if isinstance(owner, types.ModuleType):
-            return owner.__dict__.get(name)
-        for base in owner.__mro__:
-            try:
-                return cast(object, base.__dict__[name])
-            except KeyError:
-                continue
-        return None
-
-    def _find_wrapped_fixture_def(
-        self, obj: object
-    ) -> FixtureFunctionDefinition | None:
-        """Find a FixtureFunctionDefinition in ``obj``'s ``__wrapped__`` chain.
-
-        Uses :func:`inspect.unwrap` with a ``stop`` callback so unwrapping does
-        not continue past :class:`FixtureFunctionDefinition` (which itself sets
-        ``__wrapped__`` via :func:`functools.update_wrapper`).
-
-        Returns the definition if found, else ``None``. Loops, excessive depth,
-        and objects that raise on attribute access are treated as not found.
-        """
-        # Skip mock objects to avoid false positives when traversing
-        # their wrapper chains (they have a _mock_name attribute).
-        if safe_getattr(obj, "_mock_name", None) is not None:
-            return None
-
-        try:
-            # unwrap is typed for callables, but we also pass descriptors
-            # (classmethod/staticmethod) that expose __wrapped__/__func__.
-            # Use type(...) is, not isinstance: some proxies raise on
-            # isinstance via a broken __class__ (see pytest#4266).
-            unwrapped = inspect.unwrap(
-                cast(Callable[..., Any], obj),
-                stop=lambda o: type(o) is FixtureFunctionDefinition,
-            )
-        except Exception:
-            # ValueError for wrapper loops / depth; also "evil objects"
-            # that raise on attribute access (see pytest#214).
-            return None
-
-        if type(unwrapped) is FixtureFunctionDefinition:
-            return unwrapped
-        return None
-
-    def _check_for_wrapped_fixture(self, name: str, obj: object) -> None:
-        """Warn if ``obj`` is a fixture hidden behind wrappers.
-
-        ``obj`` must be the raw class/module ``__dict__`` entry (see
-        :meth:`_lookup_in_type_dict`), not the result of ``getattr``.
-
-        ``@staticmethod`` above ``@pytest.fixture`` is always warned: discovery
-        may still succeed, but the decorator order is wrong. A leading
-        ``self``/``cls`` parameter already fails as a missing fixture and needs
-        no extra special-casing here.
-        """
-        fixture_def = self._find_wrapped_fixture_def(obj)
-        # None: not a wrapped fixture. is obj: bare FixtureFunctionDefinition.
-        if fixture_def is None or fixture_def is obj:
-            return
-
-        # warn_explicit_for needs a real function (__code__/__globals__).
-        # @pytest.fixture above @classmethod/@staticmethod stores the descriptor
-        # as _fixture_function; peel once to reach the underlying def.
-        fixture_func: object = fixture_def._get_wrapped_function()
-        if type(fixture_func) is classmethod or type(fixture_func) is staticmethod:
-            fixture_func = fixture_func.__func__
-        if not isinstance(fixture_func, types.FunctionType):  # pragma: no cover
-            return
-
-        if type(obj) is classmethod:
-            msg = (
-                f"cannot discover fixture {name!r} because it is wrapped by "
-                f"@classmethod; place @pytest.fixture above @classmethod"
-            )
-        elif type(obj) is staticmethod:
-            msg = (
-                f"fixture {name!r} is wrapped by @staticmethod above "
-                f"@pytest.fixture; place @pytest.fixture above @staticmethod"
-            )
-        else:
-            msg = f"cannot discover fixture {name!r} due to being wrapped in decorators"
-        warn_explicit_for(fixture_func, PytestWarning(msg))
-
-    @overload
     def parsefactories(
-        self,
-        node_or_obj: nodes.Node,
+        self, node_or_obj, nodeid=NOTSET, unittest: bool = False
     ) -> None:
-        raise NotImplementedError()
-
-    @overload
-    @deprecated(
-        "parsefactories(obj, nodeid) is deprecated, use parsefactories(holder=obj, node=node) instead"
-    )
-    def parsefactories(
-        self,
-        node_or_obj: object,
-        nodeid: str | None,
-    ) -> None:
-        raise NotImplementedError()
-
-    @overload
-    def parsefactories(
-        self,
-        node_or_obj: NotSetType = ...,
-        nodeid: NotSetType = ...,
-        *,
-        holder: object,
-        node: nodes.Node,
-    ) -> None:
-        raise NotImplementedError()
-
-    def parsefactories(
-        self,
-        node_or_obj: nodes.Node | object | NotSetType = NOTSET,
-        nodeid: str | NotSetType | None = NOTSET,
-        *,
-        holder: object | NotSetType = NOTSET,
-        node: nodes.Node | NotSetType = NOTSET,
-    ) -> None:
-        """Collect fixtures from a collection node or object.
-
-        Found fixtures are parsed into `FixtureDef`s and saved.
-
-        The preferred API uses keyword-only arguments:
-        - ``holder``: The object to scan for fixtures.
-        - ``node``: The node determining fixture visibility.
-
-        Legacy positional API (translated internally):
-        - ``parsefactories(node)``: Uses node.obj as holder, node for scope.
-        - ``parsefactories(obj, nodeid)``: Uses obj as holder, nodeid string for scope.
-        """
-        # Translate legacy API to holder/node sources of truth
-        # Either effective_node or effective_nodeid will be set, not both
-        effective_node: nodes.Node | NotSetType = NOTSET
-        effective_nodeid: str | NotSetType | None = NOTSET
-
-        if holder is not NOTSET:
-            # New API: holder and node explicitly provided
-            holderobj = holder
-            effective_node = node
-        elif node_or_obj is NOTSET:
-            raise TypeError("parsefactories() requires holder or node_or_obj")
-        elif nodeid is not NOTSET:
-            # Legacy: parsefactories(obj, nodeid) - string-based scoping only.
-            warnings.warn(PARSEFACTORIES_NODEID_DEPRECATED.format(), stacklevel=2)
+        if nodeid is not NOTSET:
             holderobj = node_or_obj
-            effective_nodeid = nodeid
         else:
-            # parsefactories(node) - node has .obj attribute
-            assert isinstance(node_or_obj, nodes.Node)
-            holderobj = cast(object, node_or_obj.obj)  # type: ignore[attr-defined]
-            effective_node = node_or_obj
+            holderobj = node_or_obj.obj
+            nodeid = node_or_obj.nodeid
+        if holderobj in self._holderobjseen:
+            return
 
-        # Avoid accessing `@property` (and other descriptors) when iterating fixtures.
-        holderobj_tp: type | types.ModuleType
-        if not safe_isclass(holderobj) and not isinstance(holderobj, types.ModuleType):
-            holderobj_tp = type(holderobj)
-        else:
-            holderobj_tp = cast("type | types.ModuleType", holderobj)
-
+        self._holderobjseen.add(holderobj)
+        autousenames = []
         for name in dir(holderobj):
-            # Read the raw __dict__ entry first so staticmethod/classmethod
-            # wrappers are not hidden by descriptor binding.
-            raw_obj = self._lookup_in_type_dict(holderobj_tp, name)
-            if raw_obj is not None:
-                self._check_for_wrapped_fixture(name, raw_obj)
+            # ugly workaround for one of the fspath deprecated property of node
+            # todo: safely generalize
+            if isinstance(holderobj, nodes.Node) and name == "fspath":
+                continue
 
             # The attribute can be an arbitrary descriptor, so the attribute
-            # access below can raise. safe_getattr() ignores such exceptions.
-            obj_ub = safe_getattr(holderobj_tp, name, None)
-            if type(obj_ub) is FixtureFunctionDefinition:
-                # On Python 3.9-3.12, classmethod chains through descriptors, so
-                # getattr may return a FixtureFunctionDefinition even when the
-                # raw __dict__ entry is classmethod(fixture). Do not register
-                # that case; users must put @pytest.fixture above @classmethod.
-                if type(raw_obj) is classmethod:
-                    continue
+            # access below can raise. safe_getatt() ignores such exceptions.
+            obj = safe_getattr(holderobj, name, None)
+            marker = getfixturemarker(obj)
+            if not isinstance(marker, FixtureFunctionMarker):
+                # Magic globals  with __getattr__ might have got us a wrong
+                # fixture attribute.
+                continue
 
-                marker = obj_ub._fixture_function_marker
-                if marker.name:
-                    fixture_name = marker.name
-                else:
-                    fixture_name = name
+            if marker.name:
+                name = marker.name
 
-                # OK we know it is a fixture -- now safe to look up on the _instance_.
-                try:
-                    obj = getattr(holderobj, name)
-                # if the fixture is named in the decorator we cannot find it in the module
-                except AttributeError:
-                    obj = obj_ub
+            # During fixture definition we wrap the original fixture function
+            # to issue a warning if called directly, so here we unwrap it in
+            # order to not emit the warning when pytest itself calls the
+            # fixture function.
+            obj = get_real_method(obj, holderobj)
 
-                func = obj._get_wrapped_function()
+            fixture_def = FixtureDef(
+                fixturemanager=self,
+                baseid=nodeid,
+                argname=name,
+                func=obj,
+                scope=marker.scope,
+                params=marker.params,
+                unittest=unittest,
+                ids=marker.ids,
+            )
 
-                self._register_fixture(
-                    name=fixture_name,
-                    func=func,
-                    scope=marker.scope,
-                    params=marker.params,
-                    ids=marker.ids,
-                    autouse=marker.autouse,
-                    node=effective_node,
-                    nodeid=effective_nodeid,
-                )
+            faclist = self._arg2fixturedefs.setdefault(name, [])
+            if fixture_def.has_location:
+                faclist.append(fixture_def)
+            else:
+                # fixturedefs with no location are at the front
+                # so this inserts the current fixturedef after the
+                # existing fixturedefs from external plugins but
+                # before the fixturedefs provided in conftests.
+                i = len([f for f in faclist if not f.has_location])
+                faclist.insert(i, fixture_def)
+            if marker.autouse:
+                autousenames.append(name)
 
-    def _get_all_fixture_defs(self) -> Iterable[FixtureDef[Any]]:
-        """Get all FixtureDefs.
-
-        The order is not guaranteed.
-        """
-        for node2fixturedefs in self._arg2node2fixturedefs.values():
-            for fixturedefs in node2fixturedefs.values():
-                yield from fixturedefs
-        for nodeid2fixturedefs in self._arg2nodeid2fixturedefs.values():
-            for fixturedefs in nodeid2fixturedefs.values():
-                yield from fixturedefs
-
-    def _get_all_fixture_defs_for_node(
-        self, node: nodes.Node
-    ) -> Iterable[FixtureDef[Any]]:
-        """Get all FixtureDefs visible to a node.
-
-        The order is not guaranteed.
-        """
-        for node2fixturedefs in self._arg2node2fixturedefs.values():
-            for parent in node.iter_parents():
-                yield from node2fixturedefs.get(parent, ())
-        for nodeid2fixturedefs in self._arg2nodeid2fixturedefs.values():
-            for parent in node.iter_parents():
-                yield from nodeid2fixturedefs.get(parent.nodeid, ())
+        if autousenames:
+            self._nodeid_autousenames.setdefault(nodeid or "", []).extend(autousenames)
 
     def getfixturedefs(
-        self, argname: str, node: nodes.Node
-    ) -> Sequence[FixtureDef[Any]] | None:
-        """Get FixtureDefs for a fixture name which are visible
-        to a given node.
+        self, argname: str, nodeid: str
+    ) -> Optional[Sequence[FixtureDef[Any]]]:
+        """Get a list of fixtures which are applicable to the given node id.
 
-        Returns None if there are no fixtures at all defined with the given
-        name. (This is different from the case in which there are fixtures
-        with the given name, but none visible to the node. In this case,
-        an empty result is returned).
-
-        The returned FixtureDefs are ordered from least specific (registered
-        higher in the collection tree) to most specific. For FixtureDefs
-        registered at the same Node, registered later => more specific.
-
-        :param argname: Name of the fixture to search for.
-        :param node: The requesting Node.
+        :param str argname: Name of the fixture to search for.
+        :param str nodeid: Full node id of the requesting test.
+        :rtype: Sequence[FixtureDef]
         """
-        node2fixturedefs = self._arg2node2fixturedefs.get(argname, {})
-        nodeid2fixturedefs = self._arg2nodeid2fixturedefs.get(argname, {})
-        if not node2fixturedefs and not nodeid2fixturedefs:
+        try:
+            fixturedefs = self._arg2fixturedefs[argname]
+        except KeyError:
             return None
-        fixturedefs = [
-            fixturedef
-            for parent in node.iter_parents()
-            for fixturedef in [
-                *node2fixturedefs.get(parent, ()),
-                *nodeid2fixturedefs.get(parent.nodeid, ()),
-            ]
-        ]
-        fixturedefs.reverse()
-        return fixturedefs
+        return tuple(self._matchfactories(fixturedefs, nodeid))
 
-
-def show_fixtures_per_test(config: Config) -> int | ExitCode:
-    from _pytest.main import wrap_session
-
-    return wrap_session(config, _show_fixtures_per_test)
-
-
-_PYTEST_DIR = Path(_pytest.__file__).parent
-
-
-def _pretty_fixture_path(invocation_dir: Path, func) -> str:
-    loc = Path(getlocation(func, invocation_dir))
-    prefix = Path("...", "_pytest")
-    try:
-        return str(prefix / loc.relative_to(_PYTEST_DIR))
-    except ValueError:
-        return bestrelpath(invocation_dir, loc)
-
-
-def _get_fixtures_per_test(test: nodes.Item) -> Iterator[FixtureDef[object]]:
-    """Returns all fixtures used by the test item except for those created by
-    direct parametrization and those requested dynamically with
-    ``request.getfixturevalue``.
-
-    The justification for excluding fixtures created by direct parametrization
-    is that for users, they are internal implementation detail.
-
-    Dynamically requested fixtures are excluded because they are not known
-    statically.
-    """
-    from _pytest.python import DirectParamFixtureDef
-
-    # Custom Items may not have _fixtureinfo attribute.
-    fixture_info: FuncFixtureInfo | None = getattr(test, "_fixtureinfo", None)
-    if fixture_info is None:
-        return  # pragma: no cover
-
-    # dict key not used in loop but needed for sorting.
-    for argname, fixturedefs in sorted(fixture_info.name2fixturedefs.items()):
-        if not fixturedefs:
-            # Not supposed to be empty, but for safety.
-            continue  # pragma: no cover
-        # Last item is expected to be the one directly used by the test item.
-        fixturedef = fixturedefs[-1]
-        if isinstance(fixturedef, DirectParamFixtureDef):
-            continue
-        yield fixturedef
-
-
-def _show_fixtures_per_test(config: Config, session: Session) -> None:
-    import _pytest.config
-
-    session.perform_collect()
-    invocation_dir = config.invocation_params.dir
-    tw = _pytest.config.create_terminal_writer(config)
-    verbose = config.get_verbosity()
-
-    def get_best_relpath(func) -> str:
-        loc = getlocation(func, invocation_dir)
-        return bestrelpath(invocation_dir, Path(loc))
-
-    def write_fixture(fixture_def: FixtureDef[object]) -> None:
-        argname = fixture_def.argname
-        if verbose <= 0 and argname.startswith("_"):
-            return
-        prettypath = _pretty_fixture_path(invocation_dir, fixture_def.func)
-        tw.write(f"{argname}", green=True)
-        tw.write(f" -- {prettypath}", yellow=True)
-        tw.write("\n")
-        fixture_doc = inspect.getdoc(fixture_def.func)
-        if fixture_doc:
-            write_docstring(
-                tw,
-                fixture_doc.split("\n\n", maxsplit=1)[0]
-                if verbose <= 0
-                else fixture_doc,
-            )
-        else:
-            tw.line("    no docstring available", red=True)
-
-    def write_item(item: nodes.Item) -> None:
-        fixturedefs = list(_get_fixtures_per_test(item))
-        if not fixturedefs:
-            # This test item does not use any fixtures.
-            return
-
-        tw.line()
-        tw.sep("-", f"fixtures used by {item.name}")
-        # TODO: Fix this type ignore.
-        tw.sep("-", f"({get_best_relpath(item.function)})")  # type: ignore[attr-defined]
-
+    def _matchfactories(
+        self, fixturedefs: Iterable[FixtureDef[Any]], nodeid: str
+    ) -> Iterator[FixtureDef[Any]]:
+        parentnodeids = set(nodes.iterparentnodeids(nodeid))
         for fixturedef in fixturedefs:
-            write_fixture(fixturedef)
-
-    for session_item in session.items:
-        write_item(session_item)
-
-
-def showfixtures(config: Config) -> int | ExitCode:
-    from _pytest.main import wrap_session
-
-    return wrap_session(config, _showfixtures_main)
-
-
-def _showfixtures_main(config: Config, session: Session) -> None:
-    import _pytest.config
-
-    session.perform_collect()
-    invocation_dir = config.invocation_params.dir
-    tw = _pytest.config.create_terminal_writer(config)
-    verbose = config.get_verbosity()
-
-    fm = session._fixturemanager
-    available = []
-    for fixturedef in fm._get_all_fixture_defs():
-        available.append(
-            (
-                len(fixturedef.baseid),
-                fixturedef.func.__module__,
-                _pretty_fixture_path(invocation_dir, fixturedef.func),
-                fixturedef.argname,
-                fixturedef,
-            )
-        )
-    available.sort()
-
-    currentmodule = None
-    for baseid, module, prettypath, argname, fixturedef in available:
-        if currentmodule != module:
-            if not module.startswith("_pytest."):
-                tw.line()
-                tw.sep("-", f"fixtures defined from {module}")
-                currentmodule = module
-        if verbose <= 0 and argname.startswith("_"):
-            continue
-        tw.write(f"{argname}", green=True)
-        if fixturedef.scope != "function":
-            tw.write(f" [{fixturedef.scope} scope]", cyan=True)
-        tw.write(f" -- {prettypath}", yellow=True)
-        tw.write("\n")
-        doc = inspect.getdoc(fixturedef.func)
-        if doc:
-            write_docstring(
-                tw, doc.split("\n\n", maxsplit=1)[0] if verbose <= 0 else doc
-            )
-        else:
-            tw.line("    no docstring available", red=True)
-        tw.line()
-
-
-def write_docstring(tw: TerminalWriter, doc: str, indent: str = "    ") -> None:
-    for line in doc.split("\n"):
-        tw.line(indent + line)
-
-
-def register_fixture(
-    *,
-    name: str,
-    func: _FixtureFunc[object],
-    node: nodes.Node,
-    scope: ScopeName | Callable[[str, Config], ScopeName] = "function",
-    params: Sequence[object] | None = None,
-    ids: tuple[object | None, ...] | Callable[[Any], object | None] | None = None,
-    autouse: bool = False,
-) -> None:
-    """Register a fixture imperatively.
-
-    This is an advanced function intended for use by plugins.
-
-    Normally, fixtures should be registered declaratively using the
-    :func:`@pytest.fixture <pytest.fixture>` decorator. Pytest looks for these
-    fixture definitions during the collection phase and registers them
-    automatically. For some plugin usecases the declarative interface can be
-    cumbersome or nonviable, in which case the imperative interface can be used.
-
-    Fixture registration is expected to happen during the collection phase, and
-    this is the only sanctioned use. However, to allow for more creative uses,
-    this is not enforced. But do so at your own risk!
-
-    .. versionadded: 9.1
-
-    :param name:
-        The fixture's name.
-    :param func:
-        The fixture's implementation function.
-    :param node:
-        The visibility of the fixture.
-
-        Only items that are descendents of this node in the collection tree will
-        be able to request this fixture. You can think of this as the place
-        where you would put the `@pytest.fixture`.
-
-        For global visibility, pass the :class:`session <pytest.Session>` node,
-        which is the root of the collection tree.
-    :param scope:
-        The fixture's scope.
-    :param params:
-        The fixture's parametrization params.
-    :param ids:
-        The fixture's IDs.
-    :param autouse:
-        Whether this is an autouse fixture.
-    """
-    node.session._fixturemanager._register_fixture(
-        name=name,
-        func=func,
-        node=node,
-        scope=scope,
-        params=params,
-        ids=ids,
-        autouse=autouse,
-    )
+            if fixturedef.baseid in parentnodeids:
+                yield fixturedef

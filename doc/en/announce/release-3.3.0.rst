@@ -27,7 +27,7 @@ Thanks to all who contributed to this release, among them:
 * Daniel Hahler
 * Dirk Thomas
 * Dmitry Malinovsky
-* Freya Bruhin
+* Florian Bruhin
 * George Y. Kussumoto
 * Hugo
 * Jesús Espino

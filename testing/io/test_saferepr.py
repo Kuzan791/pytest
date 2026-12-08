@@ -1,11 +1,8 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
+import pytest
+from _pytest._io.saferepr import _pformat_dispatch
 from _pytest._io.saferepr import DEFAULT_REPR_MAX_SIZE
-from _pytest._io.saferepr import SafeRepr
 from _pytest._io.saferepr import saferepr
 from _pytest._io.saferepr import saferepr_unlimited
-import pytest
 
 
 def test_simple_repr():
@@ -62,7 +59,9 @@ def test_exceptions() -> None:
     obj = BrokenRepr(BrokenReprException("omg even worse"))
     s2 = saferepr(obj)
     assert s2 == (
-        f"<[unpresentable exception ({exp_exc!s}) raised in repr()] BrokenRepr object at 0x{id(obj):x}>"
+        "<[unpresentable exception ({!s}) raised in repr()] BrokenRepr object at 0x{:x}>".format(
+            exp_exc, id(obj)
+        )
     )
 
 
@@ -82,7 +81,7 @@ def test_baseexception():
                 raise self.exc_type(*args)
             raise self.exc_type
 
-        def __str__(self):  # noqa: PLE0307
+        def __str__(self):
             self.raise_exc("__str__")
 
         def __repr__(self):
@@ -100,12 +99,14 @@ def test_baseexception():
     baseexc_str = BaseException("__str__")
     obj = BrokenObj(RaisingOnStrRepr([BaseException]))
     assert saferepr(obj) == (
-        f"<[unpresentable exception ({baseexc_str!r}) "
-        f"raised in repr()] BrokenObj object at 0x{id(obj):x}>"
+        "<[unpresentable exception ({!r}) "
+        "raised in repr()] BrokenObj object at 0x{:x}>".format(baseexc_str, id(obj))
     )
     obj = BrokenObj(RaisingOnStrRepr([RaisingOnStrRepr([BaseException])]))
     assert saferepr(obj) == (
-        f"<[{baseexc_str!r} raised in repr()] BrokenObj object at 0x{id(obj):x}>"
+        "<[{!r} raised in repr()] BrokenObj object at 0x{:x}>".format(
+            baseexc_str, id(obj)
+        )
     )
 
     with pytest.raises(KeyboardInterrupt):
@@ -147,7 +148,7 @@ def test_big_repr():
 def test_repr_on_newstyle() -> None:
     class Function:
         def __repr__(self):
-            return f"<{self.name}>"  # type: ignore[attr-defined]
+            return "<%s>" % (self.name)  # type: ignore[attr-defined]
 
     assert saferepr(Function())
 
@@ -156,6 +157,12 @@ def test_unicode():
     val = "£€"
     reprval = "'£€'"
     assert saferepr(val) == reprval
+
+
+def test_pformat_dispatch():
+    assert _pformat_dispatch("a") == "'a'"
+    assert _pformat_dispatch("a" * 10, width=5) == "'aaaaaaaaaa'"
+    assert _pformat_dispatch("foo bar", width=5) == "('foo '\n 'bar')"
 
 
 def test_broken_getattribute():
@@ -193,39 +200,3 @@ def test_saferepr_unlimited_exc():
     assert saferepr_unlimited(A()).startswith(
         "<[ValueError(42) raised in repr()] A object at 0x"
     )
-
-
-def test_saferepr_dict_preserves_insertion_order() -> None:
-    d = {
-        "b": 2,
-        "a": 1,
-        "d": 4,
-        "e": 5,
-        "c": 3,
-    }
-    s = SafeRepr(maxsize=None)
-    s.maxdict = 10
-    assert s.repr(d) == "{'b': 2, 'a': 1, 'd': 4, 'e': 5, 'c': 3}"
-
-
-def test_saferepr_dict_truncation_preserves_insertion_order() -> None:
-    d = {
-        "b": 2,
-        "a": 1,
-        "d": 4,
-        "e": 5,
-        "c": 3,
-    }
-    s = SafeRepr(maxsize=None)
-    s.maxdict = 1
-    assert s.repr(d) == "{'b': 2, ...}"
-
-
-def test_saferepr_dict_fillvalue_when_level_is_zero() -> None:
-    s = SafeRepr(maxsize=None)
-    assert s.repr_dict({"a": 1}, level=0) == "{...}"
-
-
-def test_saferepr_dict_empty() -> None:
-    s = SafeRepr(maxsize=None)
-    assert s.repr_dict({}, level=1) == "{}"

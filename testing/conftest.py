@@ -1,17 +1,10 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-from collections.abc import Generator
-import importlib.metadata
 import re
 import sys
+from typing import List
 
-from packaging.version import Version
-
+import pytest
 from _pytest.monkeypatch import MonkeyPatch
 from _pytest.pytester import Pytester
-import pytest
-
 
 if sys.gettrace():
 
@@ -27,31 +20,11 @@ if sys.gettrace():
             sys.settrace(orig_trace)
 
 
-@pytest.fixture(autouse=True)
-def set_column_width(monkeypatch: pytest.MonkeyPatch) -> None:
-    """
-    Force terminal width to 80: some tests check the formatting of --help, which is sensible
-    to terminal width.
-    """
-    monkeypatch.setenv("COLUMNS", "80")
-
-
-@pytest.fixture(autouse=True)
-def reset_colors(monkeypatch: pytest.MonkeyPatch) -> None:
-    """
-    Reset all color-related variables to prevent them from affecting internal pytest output
-    in tests that depend on it.
-    """
-    monkeypatch.delenv("PY_COLORS", raising=False)
-    monkeypatch.delenv("NO_COLOR", raising=False)
-    monkeypatch.delenv("FORCE_COLOR", raising=False)
-
-
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_collection_modifyitems(items) -> Generator[None]:
+@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+def pytest_collection_modifyitems(items):
     """Prefer faster tests.
 
-    Use a hook wrapper to do this in the beginning, so e.g. --ff still works
+    Use a hookwrapper to do this in the beginning, so e.g. --ff still works
     correctly.
     """
     fast_items = []
@@ -88,7 +61,7 @@ def pytest_collection_modifyitems(items) -> Generator[None]:
 
     items[:] = fast_items + neutral_items + slow_items + slowest_items
 
-    return (yield)
+    yield
 
 
 @pytest.fixture
@@ -111,7 +84,7 @@ def tw_mock():
         def _write_source(self, lines, indents=()):
             if not indents:
                 indents = [""] * len(lines)
-            for indent, line in zip(indents, lines, strict=True):
+            for indent, line in zip(indents, lines):
                 self.line(indent + line)
 
         def line(self, line, **kw):
@@ -121,8 +94,8 @@ def tw_mock():
             return text
 
         def get_write_msg(self, idx):
-            assert self.lines[idx][0] == TWMock.WRITE
-            msg = self.lines[idx][1]
+            flag, msg = self.lines[idx]
+            assert flag == TWMock.WRITE
             return msg
 
         fullwidth = 80
@@ -131,7 +104,7 @@ def tw_mock():
 
 
 @pytest.fixture
-def dummy_yaml_custom_test(pytester: Pytester) -> None:
+def dummy_yaml_custom_test(pytester: Pytester):
     """Writes a conftest file that collects and executes a dummy yaml test.
 
     Taken from the docs, but stripped down to the bare minimum, useful for
@@ -170,51 +143,37 @@ def color_mapping():
 
     Used by tests which check the actual colors output by pytest.
     """
-    # https://github.com/pygments/pygments/commit/d24e272894a56a98b1b718d9ac5fabc20124882a
-    pygments_version = Version(importlib.metadata.version("pygments"))
-    pygments_has_kwspace_hl = pygments_version >= Version("2.19")
 
     class ColorMapping:
         COLORS = {
             "red": "\x1b[31m",
             "green": "\x1b[32m",
             "yellow": "\x1b[33m",
-            "light-gray": "\x1b[90m",
-            "light-red": "\x1b[91m",
-            "light-green": "\x1b[92m",
             "bold": "\x1b[1m",
             "reset": "\x1b[0m",
             "kw": "\x1b[94m",
-            "kwspace": "\x1b[90m \x1b[39;49;00m" if pygments_has_kwspace_hl else " ",
             "hl-reset": "\x1b[39;49;00m",
             "function": "\x1b[92m",
             "number": "\x1b[94m",
             "str": "\x1b[33m",
             "print": "\x1b[96m",
-            "endline": "\x1b[90m\x1b[39;49;00m",
         }
         RE_COLORS = {k: re.escape(v) for k, v in COLORS.items()}
-        NO_COLORS = {k: "" for k in COLORS}
 
         @classmethod
-        def format(cls, lines: list[str]) -> list[str]:
+        def format(cls, lines: List[str]) -> List[str]:
             """Straightforward replacement of color names to their ASCII codes."""
             return [line.format(**cls.COLORS) for line in lines]
 
         @classmethod
-        def format_for_fnmatch(cls, lines: list[str]) -> list[str]:
+        def format_for_fnmatch(cls, lines: List[str]) -> List[str]:
             """Replace color names for use with LineMatcher.fnmatch_lines"""
             return [line.format(**cls.COLORS).replace("[", "[[]") for line in lines]
 
         @classmethod
-        def format_for_rematch(cls, lines: list[str]) -> list[str]:
+        def format_for_rematch(cls, lines: List[str]) -> List[str]:
             """Replace color names for use with LineMatcher.re_match_lines"""
             return [line.format(**cls.RE_COLORS) for line in lines]
-
-        @classmethod
-        def strip_colors(cls, lines: list[str]) -> list[str]:
-            """Entirely remove every color code"""
-            return [line.format(**cls.NO_COLORS) for line in lines]
 
     return ColorMapping
 
@@ -232,20 +191,26 @@ def mock_timing(monkeypatch: MonkeyPatch):
     Time is static, and only advances through `sleep` calls, thus tests might sleep over large
     numbers and obtain accurate time() calls at the end, making tests reliable and instant.
     """
-    from _pytest.timing import MockTiming
+    import attr
+
+    @attr.s
+    class MockTiming:
+
+        _current_time = attr.ib(default=1590150050.0)
+
+        def sleep(self, seconds):
+            self._current_time += seconds
+
+        def time(self):
+            return self._current_time
+
+        def patch(self):
+            from _pytest import timing
+
+            monkeypatch.setattr(timing, "sleep", self.sleep)
+            monkeypatch.setattr(timing, "time", self.time)
+            monkeypatch.setattr(timing, "perf_counter", self.time)
 
     result = MockTiming()
-    result.patch(monkeypatch)
+    result.patch()
     return result
-
-
-@pytest.fixture(autouse=True)
-def remove_ci_env_var(monkeypatch: MonkeyPatch, request: pytest.FixtureRequest) -> None:
-    """Make the test insensitive if it is running in CI or not.
-
-    Use `@pytest.mark.keep_ci_var` in a test to avoid applying this fixture, letting the test
-    see the real `CI` variable (if present).
-    """
-    has_keep_ci_mark = request.node.get_closest_marker("keep_ci_var") is not None
-    if not has_keep_ci_mark:
-        monkeypatch.delenv("CI", raising=False)

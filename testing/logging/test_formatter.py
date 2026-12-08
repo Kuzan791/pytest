@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import logging
 from typing import Any
 
@@ -147,18 +145,6 @@ def test_multiline_message() -> None:
     output = ai_off_style.format(record)
     assert output == (
         "dummypath                   10 INFO     Test Message line1\n     line2"
-    )
-
-    record.auto_indent = "-5"
-    output = ai_off_style.format(record)
-    assert output == (
-        "dummypath                   10 INFO     Test Message line1\nline2"
-    )
-
-    record.auto_indent = -5
-    output = ai_off_style.format(record)
-    assert output == (
-        "dummypath                   10 INFO     Test Message line1\nline2"
     )
 
 

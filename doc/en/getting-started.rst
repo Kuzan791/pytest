@@ -9,57 +9,20 @@ Get Started
 Install ``pytest``
 ----------------------------------------
 
-Install ``pytest`` into a virtual environment, not into the Python installation
-of your operating system (see :ref:`install-package-with-pip`).
+``pytest`` requires: Python 3.7+ or PyPy3.
 
-1. Create a virtual environment and install ``pytest`` into it,
-   using the tool of your choice:
+1. Run the following command in your command line:
 
-.. tab:: venv + pip
+.. code-block:: bash
 
-    :mod:`venv` and :doc:`pip <pip:index>` ship with Python.
-    Some Linux distributions package them separately
-    (for example ``python3-venv`` on Debian and Ubuntu).
-
-    .. code-block:: bash
-
-        python3 -m venv .venv
-        source .venv/bin/activate   # on Windows: .venv\Scripts\activate
-        pip install -U pytest
-
-.. tab:: uv
-
-    `uv <https://docs.astral.sh/uv/>`__ creates and manages the virtual
-    environment of your project for you.
-    In a directory with a ``pyproject.toml`` (``uv init`` creates one):
-
-    .. code-block:: bash
-
-        uv add --dev pytest
-
-    Prefix the ``pytest`` commands on this page with ``uv run``,
-    for example ``uv run pytest``, to run them inside the project environment.
-
-.. tab:: virtualenv
-
-    :doc:`virtualenv <virtualenv:index>` is a faster, more configurable
-    alternative to :mod:`venv`:
-
-    .. code-block:: bash
-
-        virtualenv .venv
-        source .venv/bin/activate   # on Windows: .venv\Scripts\activate
-        pip install -U pytest
+    pip install -U pytest
 
 2. Check that you installed the correct version:
 
 .. code-block:: bash
 
     $ pytest --version
-    pytest 9.2.0
-
-See :ref:`install-package-with-pip` for how to install the project you are
-testing into the same environment.
+    pytest 7.1.2
 
 .. _`simpletest`:
 
@@ -78,13 +41,13 @@ Create a new file called ``test_sample.py``, containing a function, and a test:
     def test_answer():
         assert func(3) == 5
 
-Run the test:
+The test
 
 .. code-block:: pytest
 
     $ pytest
     =========================== test session starts ============================
-    platform linux -- Python 3.x.y, pytest-9.x.y, pluggy-1.x.y
+    platform linux -- Python 3.x.y, pytest-7.x.y, pluggy-1.x.y
     rootdir: /home/sweet/project
     collected 1 item
 
@@ -112,7 +75,7 @@ The ``[100%]`` refers to the overall progress of running all test cases. After i
 Run multiple tests
 ----------------------------------------------------------
 
-``pytest`` will run all files of the form ``test_*.py`` or ``*_test.py`` in the current directory and its subdirectories. More generally, it follows :ref:`standard test discovery rules <test discovery>`.
+``pytest`` will run all files of the form test_*.py or \*_test.py in the current directory and its subdirectories. More generally, it follows :ref:`standard test discovery rules <test discovery>`.
 
 
 Assert that a certain exception is raised
@@ -145,8 +108,6 @@ Execute the test function with “quiet” reporting mode:
 .. note::
 
     The ``-q/--quiet`` flag keeps the output brief in this and following examples.
-
-See :ref:`assertraises` for specifying more details about the expected exception.
 
 Group multiple tests in a class
 --------------------------------------------------------------
@@ -238,26 +199,6 @@ This is outlined below:
 
 Note that attributes added at class level are *class attributes*, so they will be shared between tests.
 
-Compare floating-point values with pytest.approx
---------------------------------------------------------------
-
-``pytest`` also provides a number of utilities to make writing tests easier.
-For example, you can use :func:`pytest.approx` to compare floating-point
-values that may have small rounding errors:
-
-.. code-block:: python
-
-    # content of test_approx.py
-    import pytest
-
-
-    def test_sum():
-        assert (0.1 + 0.2) == pytest.approx(0.3)
-
-This avoids the need for manual tolerance checks or using
-``math.isclose`` and works with scalars, lists, and NumPy arrays.
-
-
 Request a unique temporary directory for functional tests
 --------------------------------------------------------------
 
@@ -301,7 +242,7 @@ Find out what kind of builtin :ref:`pytest fixtures <fixtures>` exist with the c
 
     pytest --fixtures   # shows builtin and custom fixtures
 
-Note that this command omits fixtures with leading ``_`` unless the :option:`-v` option is added.
+Note that this command omits fixtures with leading ``_`` unless the ``-v`` option is added.
 
 Continue reading
 -------------------------------------
@@ -309,7 +250,7 @@ Continue reading
 Check out additional pytest resources to help you customize tests for your unique workflow:
 
 * ":ref:`usage`" for command line invocation examples
-* ":ref:`existingtestsuite`" for working with preexisting tests
+* ":ref:`existingtestsuite`" for working with pre-existing tests
 * ":ref:`mark`" for information on the ``pytest.mark`` mechanism
 * ":ref:`fixtures`" for providing a functional baseline to your tests
 * ":ref:`plugins`" for managing and writing plugins

@@ -11,6 +11,9 @@ Fixtures reference
 .. seealso:: :ref:`about-fixtures`
 .. seealso:: :ref:`how-to-fixtures`
 
+
+.. currentmodule:: _pytest.python
+
 .. _`Dependency injection`: https://en.wikipedia.org/wiki/Dependency_injection
 
 
@@ -32,10 +35,6 @@ Built-in fixtures
    :fixture:`capsys`
         Capture, as text, output to ``sys.stdout`` and ``sys.stderr``.
 
-   :fixture:`capteesys`
-        Capture in the same manner as :fixture:`capsys`, but also pass text
-        through according to :option:`--capture`.
-
    :fixture:`capsysbinary`
         Capture, as bytes, output to ``sys.stdout`` and ``sys.stderr``.
 
@@ -43,7 +42,7 @@ Built-in fixtures
         Store and retrieve values across pytest runs.
 
    :fixture:`doctest_namespace`
-        Provide a dict injected into the doctests namespace.
+        Provide a dict injected into the docstests namespace.
 
    :fixture:`monkeypatch`
        Temporarily modify classes, functions, dictionaries,
@@ -51,9 +50,6 @@ Built-in fixtures
 
    :fixture:`pytestconfig`
         Access to configuration values, pluginmanager and plugin hooks.
-
-   :fixture:`subtests`
-        Enable declaring subtests inside test functions.
 
    :fixture:`record_property`
        Add extra properties to the test.
@@ -80,13 +76,15 @@ Built-in fixtures
         :class:`pathlib.Path` objects.
 
    :fixture:`tmpdir`
-        Provide a `py.path.local <https://py.readthedocs.io/en/latest/path.html>`_ object to a temporary
+        Provide a :class:`py.path.local` object to a temporary
         directory which is unique to each test function;
         replaced by :fixture:`tmp_path`.
 
+        .. _`py.path.local`: https://py.readthedocs.io/en/latest/path.html
+
    :fixture:`tmpdir_factory`
         Make session-scoped temporary directories and return
-        ``py.path.local`` objects;
+        :class:`py.path.local` objects;
         replaced by :fixture:`tmp_path_factory`.
 
 
@@ -100,7 +98,7 @@ Fixture availability is determined from the perspective of the test. A fixture
 is only available for tests to request if they are in the scope that fixture is
 defined in. If a fixture is defined inside a class, it can only be requested by
 tests inside that class. But if a fixture is defined inside the global scope of
-the module, then every test in that module, even if it's defined inside a class,
+the module, than every test in that module, even if it's defined inside a class,
 can request it.
 
 Similarly, a test can also only be affected by an autouse fixture if that test
@@ -277,13 +275,13 @@ the test's search for fixtures would look like:
 pytest will only search for ``a_fix`` and ``b_fix`` in the plugins after
 searching for them first in the scopes inside ``tests/``.
 
-.. note::
+.. note:
 
     pytest can tell you what fixtures are available for a given test if you call
-    ``pytest`` along with the test's name (or the scope it's in), and provide
-    the :option:`--fixtures` flag, e.g. ``pytest --fixtures test_something.py``
+    ``pytests`` along with the test's name (or the scope it's in), and provide
+    the ``--fixtures`` flag, e.g. ``pytest --fixtures test_something.py``
     (fixtures with names that start with ``_`` will only be shown if you also
-    provide the :option:`-v` flag).
+    provide the ``-v`` flag).
 
 
 .. _`fixture order`:
@@ -337,7 +335,7 @@ For example:
 
 .. literalinclude:: /example/fixtures/test_fixtures_order_dependencies.py
 
-If we map out what depends on what, we get something that looks like this:
+If we map out what depends on what, we get something that look like this:
 
 .. image:: /example/fixtures/test_fixtures_order_dependencies.*
     :align: center
@@ -354,7 +352,7 @@ an order of operations for a given test. If there's any ambiguity, and the order
 of operations can be interpreted more than one way, you should assume pytest
 could go with any one of those interpretations at any point.
 
-For example, if ``d`` didn't request ``c``, i.e. the graph would look like this:
+For example, if ``d`` didn't request ``c``, i.e.the graph would look like this:
 
 .. image:: /example/fixtures/test_fixtures_order_dependencies_unclear.*
     :align: center
@@ -448,10 +446,10 @@ for the tests inside ``TestClassWithoutAutouse``, since they can reference
 can't see ``c3``.
 
 
-.. note::
+.. note:
 
     pytest can tell you what order the fixtures will execute in for a given test
-    if you call ``pytest`` along with the test's name (or the scope it's in),
-    and provide the :option:`--setup-plan` flag, e.g.
+    if you call ``pytests`` along with the test's name (or the scope it's in),
+    and provide the ``--setup-plan`` flag, e.g.
     ``pytest --setup-plan test_something.py`` (fixtures with names that start
-    with ``_`` will only be shown if you also provide the :option:`-v` flag).
+    with ``_`` will only be shown if you also provide the ``-v`` flag).

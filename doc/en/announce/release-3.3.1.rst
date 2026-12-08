@@ -14,7 +14,7 @@ Thanks to all who contributed to this release, among them:
 * Bruno Oliveira
 * Daniel Hahler
 * Eugene Prikazchikov
-* Freya Bruhin
+* Florian Bruhin
 * Roland Puntaier
 * Ronny Pfannschmidt
 * Sebastian Rahlf

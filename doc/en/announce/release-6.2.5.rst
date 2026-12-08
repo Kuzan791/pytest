@@ -15,7 +15,7 @@ Thanks to all of the contributors to this release:
 * Bruno Oliveira
 * Brylie Christopher Oxley
 * Daniel Asztalos
-* Freya Bruhin
+* Florian Bruhin
 * Jason Haugen
 * MapleCCC
 * Michał Górny

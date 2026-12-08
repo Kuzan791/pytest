@@ -11,7 +11,5 @@ Explanation
    anatomy
    fixtures
    goodpractices
-   pythonpath
-   types
-   ci
    flaky
+   pythonpath

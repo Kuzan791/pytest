@@ -1,21 +1,17 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 from pathlib import Path
 
+import pytest
 from _pytest.compat import LEGACY_PATH
-from _pytest.fixtures import TopRequest
 from _pytest.legacypath import TempdirFactory
 from _pytest.legacypath import Testdir
-import pytest
 
 
 def test_item_fspath(pytester: pytest.Pytester) -> None:
     pytester.makepyfile("def test_func(): pass")
-    items, _hookrec = pytester.inline_genitems()
+    items, hookrec = pytester.inline_genitems()
     assert len(items) == 1
     (item,) = items
-    items2, _hookrec = pytester.inline_genitems(item.nodeid)
+    items2, hookrec = pytester.inline_genitems(item.nodeid)
     (item2,) = items2
     assert item2.name == item.name
     assert item2.fspath == item.fspath
@@ -81,7 +77,7 @@ def test_tmpdir_always_is_realpath(pytester: pytest.Pytester) -> None:
             assert os.path.realpath(str(tmpdir)) == str(tmpdir)
     """
     )
-    result = pytester.runpytest("-s", p, f"--basetemp={linktemp}/bt")
+    result = pytester.runpytest("-s", p, "--basetemp=%s/bt" % linktemp)
     assert not result.ret
 
 
@@ -94,16 +90,14 @@ def test_cache_makedir(cache: pytest.Cache) -> None:
 def test_fixturerequest_getmodulepath(pytester: pytest.Pytester) -> None:
     modcol = pytester.getmodulecol("def test_somefunc(): pass")
     (item,) = pytester.genitems([modcol])
-    assert isinstance(item, pytest.Function)
-    req = TopRequest(item, _ispytest=True)
+    req = pytest.FixtureRequest(item, _ispytest=True)
     assert req.path == modcol.path
     assert req.fspath == modcol.fspath  # type: ignore[attr-defined]
 
 
 class TestFixtureRequestSessionScoped:
     @pytest.fixture(scope="session")
-    @staticmethod
-    def session_request(request):
+    def session_request(self, request):
         return request
 
     def test_session_scoped_unavailable_attributes(self, session_request):
@@ -111,10 +105,10 @@ class TestFixtureRequestSessionScoped:
             AttributeError,
             match="path not available in session-scoped context",
         ):
-            _ = session_request.fspath
+            session_request.fspath
 
 
-@pytest.mark.parametrize("config_type", ["ini", "toml"])
+@pytest.mark.parametrize("config_type", ["ini", "pyproject"])
 def test_addini_paths(pytester: pytest.Pytester, config_type: str) -> None:
     pytester.makeconftest(
         """
@@ -127,23 +121,22 @@ def test_addini_paths(pytester: pytest.Pytester, config_type: str) -> None:
         inipath = pytester.makeini(
             """
             [pytest]
-            paths = hello world/sub.py
-            """
+            paths=hello world/sub.py
+        """
         )
-    else:
-        inipath = pytester.maketoml(
+    elif config_type == "pyproject":
+        inipath = pytester.makepyprojecttoml(
             """
-            [pytest]
-            paths = ["hello", "world/sub.py"]
-            """
+            [tool.pytest.ini_options]
+            paths=["hello", "world/sub.py"]
+        """
         )
     config = pytester.parseconfig()
     values = config.getini("paths")
     assert len(values) == 2
     assert values[0] == inipath.parent.joinpath("hello")
     assert values[1] == inipath.parent.joinpath("world/sub.py")
-    with pytest.raises(ValueError):
-        config.getini("other")
+    pytest.raises(ValueError, config.getini, "other")
 
 
 def test_override_ini_paths(pytester: pytest.Pytester) -> None:
@@ -159,7 +152,7 @@ def test_override_ini_paths(pytester: pytest.Pytester) -> None:
     )
     pytester.makepyfile(
         r"""
-        def test_overridden(pytestconfig):
+        def test_overriden(pytestconfig):
             config_paths = pytestconfig.getini("paths")
             print(config_paths)
             for cpf in config_paths:

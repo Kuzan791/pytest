@@ -1,21 +1,22 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
-from collections.abc import Iterable
-from collections.abc import Iterator
-from collections.abc import Mapping
-from collections.abc import Sequence
-import dataclasses
-from io import StringIO
 import os
+from io import StringIO
 from pprint import pprint
-import sys
 from typing import Any
 from typing import cast
-from typing import final
-from typing import Literal
+from typing import Dict
+from typing import Iterable
+from typing import Iterator
+from typing import List
+from typing import Mapping
 from typing import NoReturn
+from typing import Optional
+from typing import Tuple
+from typing import Type
 from typing import TYPE_CHECKING
+from typing import TypeVar
+from typing import Union
+
+import attr
 
 from _pytest._code.code import ExceptionChainRepr
 from _pytest._code.code import ExceptionInfo
@@ -29,21 +30,14 @@ from _pytest._code.code import ReprLocals
 from _pytest._code.code import ReprTraceback
 from _pytest._code.code import TerminalRepr
 from _pytest._io import TerminalWriter
+from _pytest.compat import final
 from _pytest.config import Config
-from _pytest.nodeid import coerce_node_id
-from _pytest.nodeid import NodeId
 from _pytest.nodes import Collector
 from _pytest.nodes import Item
-from _pytest.outcomes import fail
 from _pytest.outcomes import skip
 
-
-if sys.version_info < (3, 11):
-    from exceptiongroup import BaseExceptionGroup
-
-
 if TYPE_CHECKING:
-    from typing_extensions import Self
+    from typing_extensions import Literal
 
     from _pytest.runner import CallInfo
 
@@ -53,46 +47,33 @@ def getworkerinfoline(node):
         return node._workerinfocache
     except AttributeError:
         d = node.workerinfo
-        ver = "{}.{}.{}".format(*d["version_info"][:3])
+        ver = "%s.%s.%s" % d["version_info"][:3]
         node._workerinfocache = s = "[{}] {} -- Python {} {}".format(
             d["id"], d["sysplatform"], ver, d["executable"]
         )
         return s
 
 
-class BaseReport:
-    when: str | None
-    location: tuple[str, int | None, str] | None
-    longrepr: (
-        ExceptionInfo[BaseException] | tuple[str, int, str] | str | TerminalRepr | None
-    )
-    sections: list[tuple[str, str]]
-    outcome: Literal["passed", "failed", "skipped"]
+_R = TypeVar("_R", bound="BaseReport")
 
-    _id: NodeId
+
+class BaseReport:
+    when: Optional[str]
+    location: Optional[Tuple[str, Optional[int], str]]
+    longrepr: Union[
+        None, ExceptionInfo[BaseException], Tuple[str, int, str], str, TerminalRepr
+    ]
+    sections: List[Tuple[str, str]]
+    nodeid: str
+    outcome: "Literal['passed', 'failed', 'skipped']"
 
     def __init__(self, **kw: Any) -> None:
         self.__dict__.update(kw)
 
-    @property
-    def nodeid(self) -> str:
-        return str(self._id)
-
-    @nodeid.setter
-    def nodeid(self, value: str) -> None:
-        self._id = NodeId.parse(value)
-
-    @property
-    def id(self) -> NodeId:
-        """The structured (non-string) form of ``nodeid``.
-
-        :meta private:
-        """
-        return self._id
-
     if TYPE_CHECKING:
         # Can have arbitrary fields given to __init__().
-        def __getattr__(self, key: str) -> Any: ...
+        def __getattr__(self, key: str) -> Any:
+            ...
 
     def toterminal(self, out: TerminalWriter) -> None:
         if hasattr(self, "node"):
@@ -114,7 +95,7 @@ class BaseReport:
                 s = "<unprintable longrepr>"
             out.line(s)
 
-    def get_sections(self, prefix: str) -> Iterator[tuple[str, str]]:
+    def get_sections(self, prefix: str) -> Iterator[Tuple[str, str]]:
         for name, content in self.sections:
             if name.startswith(prefix):
                 yield prefix, content
@@ -181,7 +162,7 @@ class BaseReport:
     @property
     def fspath(self) -> str:
         """The path portion of the reported node, as a string."""
-        return self._id.path
+        return self.nodeid.split("::")[0]
 
     @property
     def count_towards_summary(self) -> bool:
@@ -196,7 +177,7 @@ class BaseReport:
         return True
 
     @property
-    def head_line(self) -> str | None:
+    def head_line(self) -> Optional[str]:
         """**Experimental** The head line shown with longrepr output for this
         report, more commonly during traceback representation during
         failures::
@@ -212,32 +193,17 @@ class BaseReport:
             even in patch releases.
         """
         if self.location is not None:
-            _fspath, _lineno, domain = self.location
+            fspath, lineno, domain = self.location
             return domain
         return None
 
-    def _get_verbose_word_with_markup(
-        self, config: Config, default_markup: Mapping[str, bool]
-    ) -> tuple[str, Mapping[str, bool]]:
+    def _get_verbose_word(self, config: Config):
         _category, _short, verbose = config.hook.pytest_report_teststatus(
             report=self, config=config
         )
+        return verbose
 
-        if isinstance(verbose, str):
-            return verbose, default_markup
-
-        if isinstance(verbose, Sequence) and len(verbose) == 2:
-            word, markup = verbose
-            if isinstance(word, str) and isinstance(markup, Mapping):
-                return word, markup
-
-        fail(  # pragma: no cover
-            "pytest_report_teststatus() hook (from a plugin) returned "
-            f"an invalid verbose value: {verbose!r}.\nExpected either a string "
-            "or a tuple of (word, markup)."
-        )
-
-    def _to_json(self) -> dict[str, Any]:
+    def _to_json(self) -> Dict[str, Any]:
         """Return the contents of this report as a dict of builtin entries,
         suitable for serialization.
 
@@ -248,7 +214,7 @@ class BaseReport:
         return _report_to_json(self)
 
     @classmethod
-    def _from_json(cls, reportdict: dict[str, object]) -> Self:
+    def _from_json(cls: Type[_R], reportdict: Dict[str, object]) -> _R:
         """Create either a TestReport or CollectReport, depending on the calling class.
 
         It is the callers responsibility to know which class to pass here.
@@ -262,65 +228,20 @@ class BaseReport:
 
 
 def _report_unserialization_failure(
-    type_name: str, report_class: type[BaseReport], reportdict
+    type_name: str, report_class: Type[BaseReport], reportdict
 ) -> NoReturn:
     url = "https://github.com/pytest-dev/pytest/issues"
     stream = StringIO()
     pprint("-" * 100, stream=stream)
-    pprint(f"INTERNALERROR: Unknown entry type returned: {type_name}", stream=stream)
-    pprint(f"report_name: {report_class}", stream=stream)
+    pprint("INTERNALERROR: Unknown entry type returned: %s" % type_name, stream=stream)
+    pprint("report_name: %s" % report_class, stream=stream)
     pprint(reportdict, stream=stream)
-    pprint(f"Please report this bug at {url}", stream=stream)
+    pprint("Please report this bug at %s" % url, stream=stream)
     pprint("-" * 100, stream=stream)
     raise RuntimeError(stream.getvalue())
 
 
-def _format_failed_longrepr(
-    item: Item, call: CallInfo[None], excinfo: ExceptionInfo[BaseException]
-):
-    if call.when == "call":
-        longrepr = item.repr_failure(excinfo)
-    else:
-        # Exception in setup or teardown.
-        longrepr = item._repr_failure_py(
-            excinfo, style=item.config.getoption("tbstyle", "auto")
-        )
-    return longrepr
-
-
-def _format_exception_group_all_skipped_longrepr(
-    item: Item,
-    excinfo: ExceptionInfo[BaseExceptionGroup[BaseException | BaseExceptionGroup]],
-) -> tuple[str, int, str]:
-    r = excinfo._getreprcrash()
-    assert r is not None, (
-        "There should always be a traceback entry for skipping a test."
-    )
-    if all(
-        getattr(skip, "_use_item_location", False) for skip in excinfo.value.exceptions
-    ):
-        path, line = item.reportinfo()[:2]
-        assert line is not None
-        loc = (os.fspath(path), line + 1)
-        default_msg = "skipped"
-    else:
-        loc = (str(r.path), r.lineno)
-        default_msg = r.message
-
-    # Get all unique skip messages.
-    msgs: list[str] = []
-    for exception in excinfo.value.exceptions:
-        m = getattr(exception, "msg", None) or (
-            exception.args[0] if exception.args else None
-        )
-        if m and m not in msgs:
-            msgs.append(m)
-
-    reason = "; ".join(msgs) if msgs else default_msg
-    longrepr = (*loc, reason)
-    return longrepr
-
-
+@final
 class TestReport(BaseReport):
     """Basic test report object (also used for setup and teardown calls if
     they fail).
@@ -330,50 +251,32 @@ class TestReport(BaseReport):
 
     __test__ = False
 
-    # Defined by skipping plugin.
-    # xfail reason if xfailed, otherwise not defined. Use hasattr to distinguish.
-    wasxfail: str
-
-    _id: NodeId
-
-    @property
-    def id(self) -> NodeId:
-        """The structured (non-string) form of ``nodeid``."""
-        return self._id
-
     def __init__(
         self,
-        nodeid: str | NodeId,
-        location: tuple[str, int | None, str],
-        keywords: Mapping[str, Literal[1]],
-        outcome: Literal["passed", "failed", "skipped"],
-        longrepr: ExceptionInfo[BaseException]
-        | tuple[str, int, str]
-        | str
-        | TerminalRepr
-        | None,
-        when: Literal["setup", "call", "teardown"],
-        sections: Iterable[tuple[str, str]] = (),
+        nodeid: str,
+        location: Tuple[str, Optional[int], str],
+        keywords: Mapping[str, Any],
+        outcome: "Literal['passed', 'failed', 'skipped']",
+        longrepr: Union[
+            None, ExceptionInfo[BaseException], Tuple[str, int, str], str, TerminalRepr
+        ],
+        when: "Literal['setup', 'call', 'teardown']",
+        sections: Iterable[Tuple[str, str]] = (),
         duration: float = 0,
-        start: float = 0,
-        stop: float = 0,
-        user_properties: Iterable[tuple[str, object]] | None = None,
+        user_properties: Optional[Iterable[Tuple[str, object]]] = None,
         **extra,
     ) -> None:
         #: Normalized collection nodeid.
-        self._id = coerce_node_id(nodeid)
+        self.nodeid = nodeid
 
         #: A (filesystempath, lineno, domaininfo) tuple indicating the
         #: actual location of a test item - it might be different from the
         #: collected one e.g. if a method is inherited from a different module.
-        #: The filesystempath may be relative to ``config.rootdir``.
-        #: The line number is 0-based.
-        self.location: tuple[str, int | None, str] = location
+        self.location: Tuple[str, Optional[int], str] = location
 
-        #: The names in :attr:`Node.keywords <_pytest.nodes.Node.keywords>`
-        #: of the item, each mapping to ``1``: only the names survive into the
-        #: report, the values of the node keywords are not carried over.
-        self.keywords: Mapping[str, Literal[1]] = keywords
+        #: A name -> value dictionary containing all keywords and
+        #: markers associated with a test invocation.
+        self.keywords = keywords
 
         #: Test outcome, always one of "passed", "failed", "skipped".
         self.outcome = outcome
@@ -382,7 +285,7 @@ class TestReport(BaseReport):
         self.longrepr = longrepr
 
         #: One of 'setup', 'call', 'teardown' to indicate runtest phase.
-        self.when: Literal["setup", "call", "teardown"] = when
+        self.when = when
 
         #: User properties is a list of tuples (name, value) that holds user
         #: defined properties of the test.
@@ -395,43 +298,34 @@ class TestReport(BaseReport):
         self.sections = list(sections)
 
         #: Time it took to run just the test.
-        self.duration: float = duration
-
-        #: The system time when the call started, in seconds since the epoch.
-        self.start: float = start
-        #: The system time when the call ended, in seconds since the epoch.
-        self.stop: float = stop
+        self.duration = duration
 
         self.__dict__.update(extra)
 
     def __repr__(self) -> str:
-        return f"<{self.__class__.__name__} {self.nodeid!r} when={self.when!r} outcome={self.outcome!r}>"
+        return "<{} {!r} when={!r} outcome={!r}>".format(
+            self.__class__.__name__, self.nodeid, self.when, self.outcome
+        )
 
     @classmethod
-    def from_item_and_call(cls, item: Item, call: CallInfo[None]) -> TestReport:
-        """Create and fill a TestReport with standard item and call info.
-
-        :param item: The item.
-        :param call: The call info.
-        """
+    def from_item_and_call(cls, item: Item, call: "CallInfo[None]") -> "TestReport":
+        """Create and fill a TestReport with standard item and call info."""
         when = call.when
         # Remove "collect" from the Literal type -- only for collection calls.
         assert when != "collect"
         duration = call.duration
-        start = call.start
-        stop = call.stop
-        keywords: Mapping[str, Literal[1]] = dict.fromkeys(item.keywords, 1)
+        keywords = {x: 1 for x in item.keywords}
         excinfo = call.excinfo
         sections = []
         if not call.excinfo:
             outcome: Literal["passed", "failed", "skipped"] = "passed"
-            longrepr: (
-                ExceptionInfo[BaseException]
-                | tuple[str, int, str]
-                | str
-                | TerminalRepr
-                | None
-            ) = None
+            longrepr: Union[
+                None,
+                ExceptionInfo[BaseException],
+                Tuple[str, int, str],
+                str,
+                TerminalRepr,
+            ] = None
         else:
             if not isinstance(excinfo, ExceptionInfo):
                 outcome = "failed"
@@ -439,34 +333,24 @@ class TestReport(BaseReport):
             elif isinstance(excinfo.value, skip.Exception):
                 outcome = "skipped"
                 r = excinfo._getreprcrash()
-                assert r is not None, (
-                    "There should always be a traceback entry for skipping a test."
-                )
                 if excinfo.value._use_item_location:
                     path, line = item.reportinfo()[:2]
                     assert line is not None
-                    longrepr = (os.fspath(path), line + 1, r.message)
+                    longrepr = os.fspath(path), line + 1, r.message
                 else:
                     longrepr = (str(r.path), r.lineno, r.message)
-            elif isinstance(excinfo.value, BaseExceptionGroup) and (
-                excinfo.value.split(skip.Exception)[1] is None
-            ):
-                # All exceptions in the group are skip exceptions.
-                outcome = "skipped"
-                excinfo = cast(
-                    ExceptionInfo[
-                        BaseExceptionGroup[BaseException | BaseExceptionGroup]
-                    ],
-                    excinfo,
-                )
-                longrepr = _format_exception_group_all_skipped_longrepr(item, excinfo)
             else:
                 outcome = "failed"
-                longrepr = _format_failed_longrepr(item, call, excinfo)
+                if call.when == "call":
+                    longrepr = item.repr_failure(excinfo)
+                else:  # exception in setup or teardown
+                    longrepr = item._repr_failure_py(
+                        excinfo, style=item.config.getoption("tbstyle", "auto")
+                    )
         for rwhen, key, content in item._report_sections:
             sections.append((f"Captured {key} {rwhen}", content))
         return cls(
-            item.id,
+            item.nodeid,
             item.location,
             keywords,
             outcome,
@@ -474,8 +358,6 @@ class TestReport(BaseReport):
             when,
             sections,
             duration,
-            start,
-            stop,
             user_properties=item.user_properties,
         )
 
@@ -489,28 +371,19 @@ class CollectReport(BaseReport):
 
     when = "collect"
 
-    _id: NodeId
-
-    @property
-    def id(self) -> NodeId:
-        """The structured (non-string) form of ``nodeid``."""
-        return self._id
-
     def __init__(
         self,
-        nodeid: str | NodeId,
-        outcome: Literal["passed", "failed", "skipped"],
-        longrepr: ExceptionInfo[BaseException]
-        | tuple[str, int, str]
-        | str
-        | TerminalRepr
-        | None,
-        result: list[Item | Collector] | None,
-        sections: Iterable[tuple[str, str]] = (),
+        nodeid: str,
+        outcome: "Literal['passed', 'failed', 'skipped']",
+        longrepr: Union[
+            None, ExceptionInfo[BaseException], Tuple[str, int, str], str, TerminalRepr
+        ],
+        result: Optional[List[Union[Item, Collector]]],
+        sections: Iterable[Tuple[str, str]] = (),
         **extra,
     ) -> None:
         #: Normalized collection nodeid.
-        self._id = nodeid if isinstance(nodeid, NodeId) else NodeId.parse(nodeid)
+        self.nodeid = nodeid
 
         #: Test outcome, always one of "passed", "failed", "skipped".
         self.outcome = outcome
@@ -530,13 +403,13 @@ class CollectReport(BaseReport):
         self.__dict__.update(extra)
 
     @property
-    def location(  # type:ignore[override]
-        self,
-    ) -> tuple[str, int | None, str] | None:
+    def location(self):
         return (self.fspath, None, self.fspath)
 
     def __repr__(self) -> str:
-        return f"<CollectReport {self.nodeid!r} lenresult={len(self.result)} outcome={self.outcome!r}>"
+        return "<CollectReport {!r} lenresult={} outcome={!r}>".format(
+            self.nodeid, len(self.result), self.outcome
+        )
 
 
 class CollectErrorRepr(TerminalRepr):
@@ -548,9 +421,9 @@ class CollectErrorRepr(TerminalRepr):
 
 
 def pytest_report_to_serializable(
-    report: CollectReport | TestReport,
-) -> dict[str, Any] | None:
-    if isinstance(report, TestReport | CollectReport):
+    report: Union[CollectReport, TestReport]
+) -> Optional[Dict[str, Any]]:
+    if isinstance(report, (TestReport, CollectReport)):
         data = report._to_json()
         data["$report_type"] = report.__class__.__name__
         return data
@@ -559,8 +432,8 @@ def pytest_report_to_serializable(
 
 
 def pytest_report_from_serializable(
-    data: dict[str, Any],
-) -> CollectReport | TestReport | None:
+    data: Dict[str, Any],
+) -> Optional[Union[CollectReport, TestReport]]:
     if "$report_type" in data:
         if data["$report_type"] == "TestReport":
             return TestReport._from_json(data)
@@ -572,7 +445,7 @@ def pytest_report_from_serializable(
     return None
 
 
-def _report_to_json(report: BaseReport) -> dict[str, Any]:
+def _report_to_json(report: BaseReport) -> Dict[str, Any]:
     """Return the contents of this report as a dict of builtin entries,
     suitable for serialization.
 
@@ -580,35 +453,35 @@ def _report_to_json(report: BaseReport) -> dict[str, Any]:
     """
 
     def serialize_repr_entry(
-        entry: ReprEntry | ReprEntryNative,
-    ) -> dict[str, Any]:
-        data = dataclasses.asdict(entry)
+        entry: Union[ReprEntry, ReprEntryNative]
+    ) -> Dict[str, Any]:
+        data = attr.asdict(entry)
         for key, value in data.items():
             if hasattr(value, "__dict__"):
-                data[key] = dataclasses.asdict(value)
+                data[key] = attr.asdict(value)
         entry_data = {"type": type(entry).__name__, "data": data}
         return entry_data
 
-    def serialize_repr_traceback(reprtraceback: ReprTraceback) -> dict[str, Any]:
-        result = dataclasses.asdict(reprtraceback)
+    def serialize_repr_traceback(reprtraceback: ReprTraceback) -> Dict[str, Any]:
+        result = attr.asdict(reprtraceback)
         result["reprentries"] = [
             serialize_repr_entry(x) for x in reprtraceback.reprentries
         ]
         return result
 
     def serialize_repr_crash(
-        reprcrash: ReprFileLocation | None,
-    ) -> dict[str, Any] | None:
+        reprcrash: Optional[ReprFileLocation],
+    ) -> Optional[Dict[str, Any]]:
         if reprcrash is not None:
-            return dataclasses.asdict(reprcrash)
+            return attr.asdict(reprcrash)
         else:
             return None
 
-    def serialize_exception_longrepr(rep: BaseReport) -> dict[str, Any]:
+    def serialize_exception_longrepr(rep: BaseReport) -> Dict[str, Any]:
         assert rep.longrepr is not None
         # TODO: Investigate whether the duck typing is really necessary here.
         longrepr = cast(ExceptionRepr, rep.longrepr)
-        result: dict[str, Any] = {
+        result: Dict[str, Any] = {
             "reprcrash": serialize_repr_crash(longrepr.reprcrash),
             "reprtraceback": serialize_repr_traceback(longrepr.reprtraceback),
             "sections": longrepr.sections,
@@ -628,12 +501,6 @@ def _report_to_json(report: BaseReport) -> dict[str, Any]:
         return result
 
     d = report.__dict__.copy()
-    if "_id" in d:
-        # nodeid is a property (backed by self._id) on TestReport/CollectReport,
-        # so it's absent from __dict__ -- emit the wire-format "nodeid" string
-        # key that xdist and other consumers expect, and never expose the
-        # internal structured id object on the wire.
-        d["nodeid"] = str(d.pop("_id"))
     if hasattr(report.longrepr, "toterminal"):
         if hasattr(report.longrepr, "reprtraceback") and hasattr(
             report.longrepr, "reprcrash"
@@ -651,7 +518,7 @@ def _report_to_json(report: BaseReport) -> dict[str, Any]:
     return d
 
 
-def _report_kwargs_from_json(reportdict: dict[str, Any]) -> dict[str, Any]:
+def _report_kwargs_from_json(reportdict: Dict[str, Any]) -> Dict[str, Any]:
     """Return **kwargs that can be used to construct a TestReport or
     CollectReport instance.
 
@@ -672,7 +539,7 @@ def _report_kwargs_from_json(reportdict: dict[str, Any]) -> dict[str, Any]:
             if data["reprlocals"]:
                 reprlocals = ReprLocals(data["reprlocals"]["lines"])
 
-            reprentry: ReprEntry | ReprEntryNative = ReprEntry(
+            reprentry: Union[ReprEntry, ReprEntryNative] = ReprEntry(
                 lines=data["lines"],
                 reprfuncargs=reprfuncargs,
                 reprlocals=reprlocals,
@@ -691,7 +558,7 @@ def _report_kwargs_from_json(reportdict: dict[str, Any]) -> dict[str, Any]:
         ]
         return ReprTraceback(**repr_traceback_dict)
 
-    def deserialize_repr_crash(repr_crash_dict: dict[str, Any] | None):
+    def deserialize_repr_crash(repr_crash_dict: Optional[Dict[str, Any]]):
         if repr_crash_dict is not None:
             return ReprFileLocation(**repr_crash_dict)
         else:
@@ -702,6 +569,7 @@ def _report_kwargs_from_json(reportdict: dict[str, Any]) -> dict[str, Any]:
         and "reprcrash" in reportdict["longrepr"]
         and "reprtraceback" in reportdict["longrepr"]
     ):
+
         reprtraceback = deserialize_repr_traceback(
             reportdict["longrepr"]["reprtraceback"]
         )
@@ -718,14 +586,11 @@ def _report_kwargs_from_json(reportdict: dict[str, Any]) -> dict[str, Any]:
                         description,
                     )
                 )
-            exception_info: ExceptionChainRepr | ReprExceptionInfo = ExceptionChainRepr(
-                chain
-            )
+            exception_info: Union[
+                ExceptionChainRepr, ReprExceptionInfo
+            ] = ExceptionChainRepr(chain)
         else:
-            exception_info = ReprExceptionInfo(
-                reprtraceback=reprtraceback,
-                reprcrash=reprcrash,
-            )
+            exception_info = ReprExceptionInfo(reprtraceback, reprcrash)
 
         for section in reportdict["longrepr"]["sections"]:
             exception_info.addsection(*section)

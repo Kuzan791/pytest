@@ -1,21 +1,19 @@
-from __future__ import annotations
-
-from collections.abc import Callable
-from collections.abc import Iterable
-from collections.abc import Iterator
+import atexit
 import contextlib
+import fnmatch
+import importlib.util
+import itertools
+import os
+import shutil
+import sys
+import uuid
+import warnings
 from enum import Enum
 from errno import EBADF
 from errno import ELOOP
 from errno import ENOENT
 from errno import ENOTDIR
-import fnmatch
 from functools import partial
-from importlib.machinery import ModuleSpec
-from importlib.machinery import PathFinder
-import importlib.util
-import itertools
-import os
 from os.path import expanduser
 from os.path import expandvars
 from os.path import isabs
@@ -23,27 +21,22 @@ from os.path import sep
 from pathlib import Path
 from pathlib import PurePath
 from posixpath import sep as posix_sep
-import shutil
-import stat
-import sys
-import types
 from types import ModuleType
-from typing import Any
+from typing import Callable
+from typing import Dict
+from typing import Iterable
+from typing import Iterator
+from typing import Optional
+from typing import Set
 from typing import TypeVar
-import uuid
-import warnings
+from typing import Union
 
 from _pytest.compat import assert_never
 from _pytest.outcomes import skip
 from _pytest.warning_types import PytestWarning
 
-
-if sys.version_info < (3, 11):
-    from importlib._bootstrap_external import _NamespaceLoader as NamespaceLoader
-else:
-    from importlib.machinery import NamespaceLoader
-
 LOCK_TIMEOUT = 60 * 60 * 24 * 3
+
 
 _AnyPurePath = TypeVar("_AnyPurePath", bound=PurePath)
 
@@ -59,7 +52,7 @@ _IGNORED_WINERRORS = (
 )
 
 
-def _ignore_error(exception: Exception) -> bool:
+def _ignore_error(exception):
     return (
         getattr(exception, "errno", None) in _IGNORED_ERRORS
         or getattr(exception, "winerror", None) in _IGNORED_WINERRORS
@@ -70,103 +63,52 @@ def get_lock_path(path: _AnyPurePath) -> _AnyPurePath:
     return path.joinpath(".lock")
 
 
-def _chmod_rwx(p: str) -> bool:
-    """Grant owner sufficient permissions for deletion.
-
-    Directories get ``S_IRWXU`` (read+write+exec for traversal).
-    Regular files get ``S_IRUSR | S_IWUSR`` only, to avoid making
-    non-executable files executable as a side effect.
-
-    Returns True if permissions were actually changed, False if they were
-    already sufficient or couldn't be changed.
-    """
-    try:
-        old_mode = os.stat(p).st_mode
-    except OSError:
-        # Path may have been removed concurrently, or be inaccessible.
-        return False
-    perm_mode = stat.S_IMODE(old_mode)
-    bits = stat.S_IRWXU if stat.S_ISDIR(old_mode) else stat.S_IRUSR | stat.S_IWUSR
-    new_mode = perm_mode | bits
-    if perm_mode == new_mode:
-        return False
-    try:
-        os.chmod(p, new_mode)
-    except OSError:
-        return False
-    return True
-
-
-def on_rm_rf_error(
-    func: Callable[..., Any] | None,
-    path: str,
-    excinfo: BaseException
-    | tuple[type[BaseException], BaseException, types.TracebackType | None],
-    *,
-    start_path: Path,
-) -> bool:
+def on_rm_rf_error(func, path: str, exc, *, start_path: Path) -> bool:
     """Handle known read-only errors during rmtree.
 
     The returned value is used only by our own tests.
     """
-    if isinstance(excinfo, BaseException):
-        exc = excinfo
-    else:
-        exc = excinfo[1]
+    exctype, excvalue = exc[:2]
 
     # Another process removed the file in the middle of the "rm_rf" (xdist for example).
     # More context: https://github.com/pytest-dev/pytest/issues/5974#issuecomment-543799018
-    if isinstance(exc, FileNotFoundError):
+    if isinstance(excvalue, FileNotFoundError):
         return False
 
-    if not isinstance(exc, PermissionError):
+    if not isinstance(excvalue, PermissionError):
         warnings.warn(
-            PytestWarning(f"(rm_rf) error removing {path}\n{type(exc)}: {exc}")
+            PytestWarning(f"(rm_rf) error removing {path}\n{exctype}: {excvalue}")
         )
         return False
-
-    p = Path(path)
-
-    if func in (os.open, os.scandir):
-        # Directory traversal failed (e.g. missing S_IXUSR). Fix permissions
-        # on the path and its parent (bounded by start_path), then remove it
-        # ourselves since rmtree skips entries after the error handler returns.
-        # See: https://github.com/pytest-dev/pytest/issues/7940
-        parent_changed = False
-        parent = p.parent
-        # Never chmod outside the tree rooted at start_path.
-        if parent not in (p, start_path):
-            parent_changed = _chmod_rwx(str(parent))
-        path_changed = _chmod_rwx(str(p))
-        if not (parent_changed or path_changed):
-            return False
-        if p.is_dir():
-            rm_rf(p)
-        else:
-            try:
-                os.unlink(str(p))
-            except OSError:
-                return False
-        return True
 
     if func not in (os.rmdir, os.remove, os.unlink):
-        warnings.warn(
-            PytestWarning(
-                f"(rm_rf) unknown function {func} when removing {path}:\n{type(exc)}: {exc}"
+        if func not in (os.open,):
+            warnings.warn(
+                PytestWarning(
+                    "(rm_rf) unknown function {} when removing {}:\n{}: {}".format(
+                        func, path, exctype, excvalue
+                    )
+                )
             )
-        )
         return False
 
     # Chmod + retry.
+    import stat
+
+    def chmod_rw(p: str) -> None:
+        mode = os.stat(p).st_mode
+        os.chmod(p, mode | stat.S_IRUSR | stat.S_IWUSR)
+
     # For files, we need to recursively go upwards in the directories to
-    # ensure they all are also accessible and writable.
+    # ensure they all are also writable.
+    p = Path(path)
     if p.is_file():
-        for parent in p.parents:  # pragma: no branch
-            _chmod_rwx(str(parent))
+        for parent in p.parents:
+            chmod_rw(str(parent))
             # Stop when we reach the original path passed to rm_rf.
             if parent == start_path:
                 break
-    _chmod_rwx(str(path))
+    chmod_rw(str(path))
 
     func(path)
     return True
@@ -202,38 +144,31 @@ def get_extended_length_path_str(path: str) -> str:
     return long_path_prefix + path
 
 
-def rm_rf(path: Path, *, start_path: Path | None = None) -> None:
+def rm_rf(path: Path) -> None:
     """Remove the path contents recursively, even if some elements
-    are read-only.
-
-    Parent directories are made writable up to ``start_path``, which defaults
-    to ``path``.
-    """
+    are read-only."""
     path = ensure_extended_length_path(path)
-    onerror = partial(on_rm_rf_error, start_path=start_path or path)
-    if sys.version_info >= (3, 12):
-        shutil.rmtree(str(path), onexc=onerror)
-    else:
-        shutil.rmtree(str(path), onerror=onerror)
+    onerror = partial(on_rm_rf_error, start_path=path)
+    shutil.rmtree(str(path), onerror=onerror)
 
 
-def find_prefixed(root: Path, prefix: str) -> Iterator[os.DirEntry[str]]:
-    """Find all elements in root that begin with the prefix, case-insensitive."""
+def find_prefixed(root: Path, prefix: str) -> Iterator[Path]:
+    """Find all elements in root that begin with the prefix, case insensitive."""
     l_prefix = prefix.lower()
-    for x in os.scandir(root):
+    for x in root.iterdir():
         if x.name.lower().startswith(l_prefix):
             yield x
 
 
-def extract_suffixes(iter: Iterable[os.DirEntry[str]], prefix: str) -> Iterator[str]:
+def extract_suffixes(iter: Iterable[PurePath], prefix: str) -> Iterator[str]:
     """Return the parts of the paths following the prefix.
 
     :param iter: Iterator over path names.
     :param prefix: Expected prefix of the path names.
     """
     p_len = len(prefix)
-    for entry in iter:
-        yield entry.name[p_len:]
+    for p in iter:
+        yield p.name[p_len:]
 
 
 def find_suffixes(root: Path, prefix: str) -> Iterator[str]:
@@ -241,7 +176,7 @@ def find_suffixes(root: Path, prefix: str) -> Iterator[str]:
     return extract_suffixes(find_prefixed(root, prefix), prefix)
 
 
-def parse_num(maybe_num: str) -> int:
+def parse_num(maybe_num) -> int:
     """Parse number path suffixes, returns -1 on error."""
     try:
         return int(maybe_num)
@@ -249,7 +184,9 @@ def parse_num(maybe_num: str) -> int:
         return -1
 
 
-def _force_symlink(root: Path, target: str | PurePath, link_to: str | Path) -> None:
+def _force_symlink(
+    root: Path, target: Union[str, PurePath], link_to: Union[str, Path]
+) -> None:
     """Helper to create the current symlink.
 
     It's full of race conditions that are reasonably OK to ignore
@@ -272,7 +209,7 @@ def _force_symlink(root: Path, target: str | PurePath, link_to: str | Path) -> N
 def make_numbered_dir(root: Path, prefix: str, mode: int = 0o700) -> Path:
     """Create a directory with an increased number as suffix for the given prefix."""
     for i in range(10):
-        # try up to 10 times to create the directory
+        # try up to 10 times to create the folder
         max_existing = max(map(parse_num, find_suffixes(root, prefix)), default=-1)
         new_number = max_existing + 1
         new_path = root.joinpath(f"{prefix}{new_number}")
@@ -286,12 +223,12 @@ def make_numbered_dir(root: Path, prefix: str, mode: int = 0o700) -> Path:
     else:
         raise OSError(
             "could not create numbered dir with prefix "
-            f"{prefix} in {root} after 10 tries"
+            "{prefix} in {root} after 10 tries".format(prefix=prefix, root=root)
         )
 
 
 def create_cleanup_lock(p: Path) -> Path:
-    """Create a lock to prevent premature directory cleanup."""
+    """Create a lock to prevent premature folder cleanup."""
     lock_path = get_lock_path(p)
     try:
         fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
@@ -307,8 +244,8 @@ def create_cleanup_lock(p: Path) -> Path:
         return lock_path
 
 
-def register_cleanup_lock_removal(lock_path: Path, register: Any) -> Any:
-    """Register a cleanup function for removing a lock."""
+def register_cleanup_lock_removal(lock_path: Path, register=atexit.register):
+    """Register a cleanup function for removing a lock, by default on atexit."""
     pid = os.getpid()
 
     def cleanup_on_exit(lock_path: Path = lock_path, original_pid: int = pid) -> None:
@@ -324,26 +261,6 @@ def register_cleanup_lock_removal(lock_path: Path, register: Any) -> Any:
     return register(cleanup_on_exit)
 
 
-def _rm_rf_lock_last(path: Path) -> None:
-    """Remove a directory, but its lock only after everything else in it,
-    just before the directory itself.
-
-    Subdirectories are removed with rm_rf. An error removing anything else is
-    raised: the caller removes the lock and leaves the directory to a later
-    cleanup.
-    """
-    lock = get_lock_path(path)
-    with os.scandir(path) as it:
-        entries = [entry for entry in it if entry.name != lock.name]
-    for entry in entries:
-        if entry.is_dir(follow_symlinks=False):
-            rm_rf(Path(entry.path), start_path=path)
-        else:
-            os.unlink(entry.path)
-    os.unlink(lock)
-    os.rmdir(path)
-
-
 def maybe_delete_a_numbered_dir(path: Path) -> None:
     """Remove a numbered directory if its lock can be obtained and it does
     not seem to be in use."""
@@ -355,15 +272,11 @@ def maybe_delete_a_numbered_dir(path: Path) -> None:
 
         garbage = parent.joinpath(f"garbage-{uuid.uuid4()}")
         path.rename(garbage)
-        # The lock moved with the directory. It is removed only after
-        # everything else, so that no other process can lock the directory
-        # while this one empties it (#15435).
-        lock_path = get_lock_path(garbage)
-        _rm_rf_lock_last(garbage)
+        rm_rf(garbage)
     except OSError:
         #  known races:
         #  * other process did a cleanup at the same time
-        #  * deletable directory was found
+        #  * deletable folder was found
         #  * process cwd (Windows)
         return
     finally:
@@ -374,34 +287,6 @@ def maybe_delete_a_numbered_dir(path: Path) -> None:
                 lock_path.unlink()
             except OSError:
                 pass
-
-
-def maybe_delete_a_garbage_dir(path: Path) -> None:
-    """Remove a garbage directory, taking it over by renaming it.
-
-    Unlike :func:`maybe_delete_a_numbered_dir`, this writes no lock into the
-    directory first. A garbage directory without a lock may still be being
-    emptied by another process: by this function, which takes no lock, by
-    :func:`maybe_delete_a_numbered_dir` between removing its lock and its last
-    ``rmdir``, or by an older pytest, whose ``rm_rf`` removed the ``.lock``
-    long before its last ``rmdir``. A lock written into the directory in that
-    time is an entry that last ``rmdir`` finds, and it fails with "Directory
-    not empty".
-
-    Renaming is enough to take it over, since only one rename of a name can
-    succeed. A process still emptying the directory then finds its entries
-    already removed, or the directory itself gone, and ``rm_rf`` ignores both.
-    """
-    path = ensure_extended_length_path(path)
-    try:
-        garbage = path.parent.joinpath(f"garbage-{uuid.uuid4()}")
-        path.rename(garbage)
-        rm_rf(garbage)
-    except OSError:
-        #  known races:
-        #  * other process removed or took over the directory first
-        #  * other process emptying the same directory at the same time
-        return
 
 
 def ensure_deletable(path: Path, consider_lock_dead_if_created_before: float) -> bool:
@@ -433,7 +318,7 @@ def ensure_deletable(path: Path, consider_lock_dead_if_created_before: float) ->
 
 
 def try_cleanup(path: Path, consider_lock_dead_if_created_before: float) -> None:
-    """Try to cleanup a directory if we can ensure it's deletable."""
+    """Try to cleanup a folder if we can ensure it's deletable."""
     if ensure_deletable(path, consider_lock_dead_if_created_before):
         maybe_delete_a_numbered_dir(path)
 
@@ -442,80 +327,44 @@ def cleanup_candidates(root: Path, prefix: str, keep: int) -> Iterator[Path]:
     """List candidates for numbered directories to be removed - follows py.path."""
     max_existing = max(map(parse_num, find_suffixes(root, prefix)), default=-1)
     max_delete = max_existing - keep
-    entries = find_prefixed(root, prefix)
-    entries, entries2 = itertools.tee(entries)
-    numbers = map(parse_num, extract_suffixes(entries2, prefix))
-    for entry, number in zip(entries, numbers, strict=True):
+    paths = find_prefixed(root, prefix)
+    paths, paths2 = itertools.tee(paths)
+    numbers = map(parse_num, extract_suffixes(paths2, prefix))
+    for path, number in zip(paths, numbers):
         if number <= max_delete:
-            yield Path(entry)
-
-
-def cleanup_dead_symlinks(root: Path) -> None:
-    for left_dir in root.iterdir():
-        if left_dir.is_symlink():
-            try:
-                target = left_dir.resolve()
-            except OSError:
-                # The link cannot be followed, for example on Windows with
-                # RedirectionGuard enabled (WinError 448). Leave it alone.
-                continue
-            if not target.exists():
-                left_dir.unlink(missing_ok=True)
+            yield path
 
 
 def cleanup_numbered_dir(
     root: Path, prefix: str, keep: int, consider_lock_dead_if_created_before: float
 ) -> None:
     """Cleanup for lock driven numbered directories."""
-    if not root.exists():
-        return
     for path in cleanup_candidates(root, prefix, keep):
         try_cleanup(path, consider_lock_dead_if_created_before)
     for path in root.glob("garbage-*"):
-        if ensure_deletable(path, consider_lock_dead_if_created_before):
-            maybe_delete_a_garbage_dir(path)
-
-    cleanup_dead_symlinks(root)
+        try_cleanup(path, consider_lock_dead_if_created_before)
 
 
 def make_numbered_dir_with_cleanup(
-    *,
     root: Path,
     prefix: str,
-    mode: int,
     keep: int,
     lock_timeout: float,
-    register: Any,
+    mode: int,
 ) -> Path:
-    """Create a numbered dir and register its cleanup.
-
-    Similar to make_numbered_dir, but also maintains a lock file indicating that
-    the directory is currently in use, and registers the cleanup of the lock and
-    of stale numbered directories.
-
-    :param keep:
-        The number of sessions to retain the directory.
-    :param lock_timeout:
-        In case of a crash, the lock remains "stuck". The timeout is a time
-        limit after which the lock is considered stale and can be removed.
-    :param register:
-        Called as register(cleanup_func, params...). Should schedule to call
-        passed cleanup functions on session finish.
-    """
+    """Create a numbered dir with a cleanup lock and remove old ones."""
     e = None
     for i in range(10):
         try:
             p = make_numbered_dir(root, prefix, mode)
-            # Only lock the current dir when keep is not 0
-            if keep != 0:
-                lock_path = create_cleanup_lock(p)
-                register_cleanup_lock_removal(lock_path, register)
+            lock_path = create_cleanup_lock(p)
+            register_cleanup_lock_removal(lock_path)
         except Exception as exc:
             e = exc
         else:
             consider_lock_dead_if_created_before = p.stat().st_mtime - lock_timeout
             # Register a cleanup for program exit
-            register(
+            atexit.register(
                 cleanup_numbered_dir,
                 root,
                 prefix,
@@ -536,7 +385,7 @@ def resolve_from_str(input: str, rootpath: Path) -> Path:
         return rootpath.joinpath(input)
 
 
-def fnmatch_ex(pattern: str, path: str | os.PathLike[str]) -> bool:
+def fnmatch_ex(pattern: str, path: Union[str, "os.PathLike[str]"]) -> bool:
     """A port of FNMatcher from py.path.common which works with PurePath() instances.
 
     The difference between this algorithm and PurePath.match() is that the
@@ -572,19 +421,15 @@ def fnmatch_ex(pattern: str, path: str | os.PathLike[str]) -> bool:
     return fnmatch.fnmatch(name, pattern)
 
 
-def parts(s: str) -> set[str]:
+def parts(s: str) -> Set[str]:
     parts = s.split(sep)
     return {sep.join(parts[: i + 1]) or sep for i in range(len(parts))}
 
 
-def symlink_or_skip(
-    src: os.PathLike[str] | str,
-    dst: os.PathLike[str] | str,
-    **kwargs: Any,
-) -> None:
+def symlink_or_skip(src, dst, **kwargs):
     """Make a symlink, or skip the test in case symlinks are not supported."""
     try:
-        os.symlink(src, dst, **kwargs)
+        os.symlink(str(src), str(dst), **kwargs)
     except OSError as e:
         skip(f"symlinks not supported: {e}")
 
@@ -607,86 +452,71 @@ class ImportPathMismatchError(ImportError):
 
 
 def import_path(
-    path: str | os.PathLike[str],
+    p: Union[str, "os.PathLike[str]"],
     *,
-    mode: str | ImportMode = ImportMode.prepend,
+    mode: Union[str, ImportMode] = ImportMode.prepend,
     root: Path,
-    consider_namespace_packages: bool,
 ) -> ModuleType:
-    """
-    Import and return a module from the given path, which can be a file (a module) or
+    """Import and return a module from the given path, which can be a file (a module) or
     a directory (a package).
 
-    :param path:
-        Path to the file to import.
+    The import mechanism used is controlled by the `mode` parameter:
 
-    :param mode:
-        Controls the underlying import mechanism that will be used:
+    * `mode == ImportMode.prepend`: the directory containing the module (or package, taking
+      `__init__.py` files into account) will be put at the *start* of `sys.path` before
+      being imported with `__import__.
 
-        * ImportMode.prepend: the directory containing the module (or package, taking
-          `__init__.py` files into account) will be put at the *start* of `sys.path` before
-          being imported with `importlib.import_module`.
+    * `mode == ImportMode.append`: same as `prepend`, but the directory will be appended
+      to the end of `sys.path`, if not already in `sys.path`.
 
-        * ImportMode.append: same as `prepend`, but the directory will be appended
-          to the end of `sys.path`, if not already in `sys.path`.
-
-        * ImportMode.importlib: uses more fine control mechanisms provided by `importlib`
-          to import the module, which avoids having to muck with `sys.path` at all. It effectively
-          allows having same-named test modules in different places.
+    * `mode == ImportMode.importlib`: uses more fine control mechanisms provided by `importlib`
+      to import the module, which avoids having to use `__import__` and muck with `sys.path`
+      at all. It effectively allows having same-named test modules in different places.
 
     :param root:
         Used as an anchor when mode == ImportMode.importlib to obtain
         a unique name for the module being imported so it can safely be stored
         into ``sys.modules``.
 
-    :param consider_namespace_packages:
-        If True, consider namespace packages when resolving module names.
-
     :raises ImportPathMismatchError:
         If after importing the given `path` and the module `__file__`
         are different. Only raised in `prepend` and `append` modes.
     """
-    path = Path(path)
     mode = ImportMode(mode)
+
+    path = Path(p)
 
     if not path.exists():
         raise ImportError(path)
 
     if mode is ImportMode.importlib:
-        # Try to import this module using the standard import mechanisms, but
-        # without touching sys.path.
-        try:
-            _, module_name = resolve_pkg_root_and_module_name(
-                path, consider_namespace_packages=consider_namespace_packages
-            )
-        except CouldNotResolvePathError:
-            pass
-        else:
-            # If the given module name is already in sys.modules, do not import it again.
-            with contextlib.suppress(KeyError):
-                return sys.modules[module_name]
-
-            mod = _import_module_using_spec(module_name, path, insert_modules=False)
-            if mod is not None:
-                return mod
-
-        # Could not import the module with the current sys.path, so we fall back
-        # to importing the file as a single module, not being a part of a package.
         module_name = module_name_from_path(path, root)
-        with contextlib.suppress(KeyError):
-            return sys.modules[module_name]
 
-        mod = _import_module_using_spec(module_name, path, insert_modules=True)
-        if mod is None:
+        for meta_importer in sys.meta_path:
+            spec = meta_importer.find_spec(module_name, [str(path.parent)])
+            if spec is not None:
+                break
+        else:
+            spec = importlib.util.spec_from_file_location(module_name, str(path))
+
+        if spec is None:
             raise ImportError(f"Can't find module {module_name} at location {path}")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = mod
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        insert_missing_modules(sys.modules, module_name)
         return mod
 
-    try:
-        pkg_root, module_name = resolve_pkg_root_and_module_name(
-            path, consider_namespace_packages=consider_namespace_packages
-        )
-    except CouldNotResolvePathError:
-        pkg_root, module_name = path.parent, path.stem
+    pkg_path = resolve_package_path(path)
+    if pkg_path is not None:
+        pkg_root = pkg_path.parent
+        names = list(path.with_suffix("").relative_to(pkg_root).parts)
+        if names[-1] == "__init__":
+            names.pop()
+        module_name = ".".join(names)
+    else:
+        pkg_root = path.parent
+        module_name = path.stem
 
     # Change sys.path permanently: restoring it at the end of this function would cause surprising
     # problems because of delayed imports: for example, a conftest.py file imported by this function
@@ -714,7 +544,8 @@ def import_path(
 
         if module_file.endswith((".pyc", ".pyo")):
             module_file = module_file[:-1]
-        module_file = module_file.removesuffix(os.sep + "__init__.py")
+        if module_file.endswith(os.path.sep + "__init__.py"):
+            module_file = module_file[: -(len(os.path.sep + "__init__.py"))]
 
         try:
             is_same = _is_same(str(path), module_file)
@@ -725,130 +556,6 @@ def import_path(
             raise ImportPathMismatchError(module_name, module_file, path)
 
     return mod
-
-
-def _import_module_using_spec(
-    module_name: str, module_path: Path, *, insert_modules: bool
-) -> ModuleType | None:
-    """
-    Tries to import a module by its canonical name, path, and its parent location.
-
-    :param module_name:
-        The expected module name, will become the key of `sys.modules`.
-
-    :param module_path:
-        The file path of the module, for example `/foo/bar/test_demo.py`.
-        If module is a package, pass the path to the  `__init__.py` of the package.
-        If module is a namespace package, pass directory path.
-
-    :param insert_modules:
-        If True, will call `insert_missing_modules` to create empty intermediate modules
-        with made-up module names (when importing test files not reachable from `sys.path`).
-
-    Example 1 of parent_module_*:
-
-        module_name:        "a.b.c.demo"
-        module_path:        Path("a/b/c/demo.py")
-        if "a.b.c" is package ("a/b/c/__init__.py" exists), then
-            parent_module_name:         "a.b.c"
-            parent_module_path:         Path("a/b/c/__init__.py")
-        else:
-            parent_module_name:         "a.b.c"
-            parent_module_path:         Path("a/b/c")
-
-    Example 2 of parent_module_*:
-
-        module_name:        "a.b.c"
-        module_path:        Path("a/b/c/__init__.py")
-        if  "a.b" is package ("a/b/__init__.py" exists), then
-            parent_module_name:         "a.b"
-            parent_module_path:         Path("a/b/__init__.py")
-        else:
-            parent_module_name:         "a.b"
-            parent_module_path:         Path("a/b/")
-    """
-    # Attempt to import the parent module, seems is our responsibility:
-    # https://github.com/python/cpython/blob/73906d5c908c1e0b73c5436faeff7d93698fc074/Lib/importlib/_bootstrap.py#L1308-L1311
-    parent_module_name, _, name = module_name.rpartition(".")
-    parent_module: ModuleType | None = None
-    if parent_module_name:
-        parent_module = sys.modules.get(parent_module_name)
-        # If the parent_module lacks the `__path__` attribute, AttributeError when finding a submodule's spec,
-        # requiring re-import according to the path.
-        need_reimport = not hasattr(parent_module, "__path__")
-        if parent_module is None or need_reimport:
-            # Get parent_location based on location, get parent_path based on path.
-            if module_path.name == "__init__.py":
-                # If the current module is in a package,
-                # need to leave the package first and then enter the parent module.
-                parent_module_path = module_path.parent.parent
-            else:
-                parent_module_path = module_path.parent
-
-            if (parent_module_path / "__init__.py").is_file():
-                # If the parent module is a package, loading by  __init__.py file.
-                parent_module_path = parent_module_path / "__init__.py"
-
-            parent_module = _import_module_using_spec(
-                parent_module_name,
-                parent_module_path,
-                insert_modules=insert_modules,
-            )
-
-    # Checking with sys.meta_path first in case one of its hooks can import this module,
-    # such as our own assertion-rewrite hook.
-    find_spec_path = [str(module_path.parent)]
-    for meta_importer in sys.meta_path:
-        spec = meta_importer.find_spec(module_name, find_spec_path)
-
-        if spec_matches_module_path(spec, module_path):
-            break
-    else:
-        loader = None
-        if module_path.is_dir():
-            # The `spec_from_file_location` matches a loader based on the file extension by default.
-            # For a namespace package, need to manually specify a loader.
-            loader = NamespaceLoader(name, module_path, PathFinder())  # type: ignore[arg-type]
-
-        spec = importlib.util.spec_from_file_location(
-            module_name, str(module_path), loader=loader
-        )
-
-    if spec_matches_module_path(spec, module_path):
-        assert spec is not None
-        # Find spec and import this module.
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[module_name] = mod
-        spec.loader.exec_module(mod)  # type: ignore[union-attr]
-
-        # Set this module as an attribute of the parent module (#12194).
-        if parent_module is not None:
-            setattr(parent_module, name, mod)
-
-        if insert_modules:
-            insert_missing_modules(sys.modules, module_name)
-        return mod
-
-    return None
-
-
-def spec_matches_module_path(module_spec: ModuleSpec | None, module_path: Path) -> bool:
-    """Return true if the given ModuleSpec can be used to import the given module path."""
-    if module_spec is None:
-        return False
-
-    if module_spec.origin:
-        return Path(module_spec.origin) == module_path
-
-    # Compare the path with the `module_spec.submodule_Search_Locations` in case
-    # the module is part of a namespace package.
-    # https://docs.python.org/3/library/importlib.html#importlib.machinery.ModuleSpec.submodule_search_locations
-    if module_spec.submodule_search_locations:  # can be None.
-        for path in module_spec.submodule_search_locations:
-            if Path(path) == module_path:
-                return True
-
-    return False
 
 
 # Implement a special _is_same function on Windows which returns True if the two filenames
@@ -882,20 +589,10 @@ def module_name_from_path(path: Path, root: Path) -> str:
         # Use the parts for the relative path to the root path.
         path_parts = relative_path.parts
 
-    # Module name for packages do not contain the __init__ file, unless
-    # the `__init__.py` file is at the root.
-    if len(path_parts) >= 2 and path_parts[-1] == "__init__":
-        path_parts = path_parts[:-1]
-
-    # Module names cannot contain ".", normalize them to "_". This prevents
-    # a directory having a "." in the name (".env.310" for example) causing extra intermediate modules.
-    # Also, important to replace "." at the start of paths, as those are considered relative imports.
-    path_parts = tuple(x.replace(".", "_") for x in path_parts)
-
     return ".".join(path_parts)
 
 
-def insert_missing_modules(modules: dict[str, ModuleType], module_name: str) -> None:
+def insert_missing_modules(modules: Dict[str, ModuleType], module_name: str) -> None:
     """
     Used by ``import_path`` to create intermediate modules when using mode=importlib.
 
@@ -905,44 +602,35 @@ def insert_missing_modules(modules: dict[str, ModuleType], module_name: str) -> 
     """
     module_parts = module_name.split(".")
     while module_name:
-        parent_module_name, _, child_name = module_name.rpartition(".")
-        if parent_module_name:
-            parent_module = modules.get(parent_module_name)
-            if parent_module is None:
-                try:
-                    # If sys.meta_path is empty, calling import_module will issue
-                    # a warning and raise ModuleNotFoundError. To avoid the
-                    # warning, we check sys.meta_path explicitly and raise the error
-                    # ourselves to fall back to creating a dummy module.
-                    if not sys.meta_path:
-                        raise ModuleNotFoundError
-                    parent_module = importlib.import_module(parent_module_name)
-                except ModuleNotFoundError:
-                    parent_module = ModuleType(
-                        module_name,
-                        doc="Empty module created by pytest's importmode=importlib.",
-                    )
-                modules[parent_module_name] = parent_module
-
-            # Add child attribute to the parent that can reference the child
-            # modules.
-            if not hasattr(parent_module, child_name):
-                setattr(parent_module, child_name, modules[module_name])
-
+        if module_name not in modules:
+            try:
+                # If sys.meta_path is empty, calling import_module will issue
+                # a warning and raise ModuleNotFoundError. To avoid the
+                # warning, we check sys.meta_path explicitly and raise the error
+                # ourselves to fall back to creating a dummy module.
+                if not sys.meta_path:
+                    raise ModuleNotFoundError
+                importlib.import_module(module_name)
+            except ModuleNotFoundError:
+                module = ModuleType(
+                    module_name,
+                    doc="Empty module created by pytest's importmode=importlib.",
+                )
+                modules[module_name] = module
         module_parts.pop(-1)
         module_name = ".".join(module_parts)
 
 
-def resolve_package_path(path: Path) -> Path | None:
+def resolve_package_path(path: Path) -> Optional[Path]:
     """Return the Python package path by looking for the last
     directory upwards which still contains an __init__.py.
 
-    Returns None if it cannot be determined.
+    Returns None if it can not be determined.
     """
     result = None
     for parent in itertools.chain((path,), path.parents):
         if parent.is_dir():
-            if not (parent / "__init__.py").is_file():
+            if not parent.joinpath("__init__.py").is_file():
                 break
             if not parent.name.isidentifier():
                 break
@@ -950,158 +638,45 @@ def resolve_package_path(path: Path) -> Path | None:
     return result
 
 
-def resolve_pkg_root_and_module_name(
-    path: Path, *, consider_namespace_packages: bool = False
-) -> tuple[Path, str]:
-    """
-    Return the path to the directory of the root package that contains the
-    given Python file, and its module name:
-
-        src/
-            app/
-                __init__.py
-                core/
-                    __init__.py
-                    models.py
-
-    Passing the full path to `models.py` will yield Path("src") and "app.core.models".
-
-    If consider_namespace_packages is True, then we additionally check upwards in the hierarchy
-    for namespace packages:
-
-    https://packaging.python.org/en/latest/guides/packaging-namespace-packages
-
-    Raises CouldNotResolvePathError if the given path does not belong to a package (missing any __init__.py files).
-    """
-    pkg_root: Path | None = None
-    pkg_path = resolve_package_path(path)
-    if pkg_path is not None:
-        pkg_root = pkg_path.parent
-    if consider_namespace_packages:
-        start = pkg_root if pkg_root is not None else path.parent
-        for candidate in (start, *start.parents):
-            module_name = compute_module_name(candidate, path)
-            if module_name and is_importable(module_name, path):
-                # Point the pkg_root to the root of the namespace package.
-                pkg_root = candidate
-                break
-
-    if pkg_root is not None:
-        module_name = compute_module_name(pkg_root, path)
-        if module_name:
-            return pkg_root, module_name
-
-    raise CouldNotResolvePathError(f"Could not resolve for {path}")
-
-
-def is_importable(module_name: str, module_path: Path) -> bool:
-    """
-    Return if the given module path could be imported normally by Python, akin to the user
-    entering the REPL and importing the corresponding module name directly, and corresponds
-    to the module_path specified.
-
-    :param module_name:
-        Full module name that we want to check if is importable.
-        For example, "app.models".
-
-    :param module_path:
-        Full path to the python module/package we want to check if is importable.
-        For example, "/projects/src/app/models.py".
-    """
-    try:
-        # Note this is different from what we do in ``_import_module_using_spec``, where we explicitly search through
-        # sys.meta_path to be able to pass the path of the module that we want to import (``meta_importer.find_spec``).
-        # Using importlib.util.find_spec() is different, it gives the same results as trying to import
-        # the module normally in the REPL.
-        spec = importlib.util.find_spec(module_name)
-    except (ImportError, ValueError, ImportWarning):
-        return False
-    else:
-        return spec_matches_module_path(spec, module_path)
-
-
-def compute_module_name(root: Path, module_path: Path) -> str | None:
-    """Compute a module name based on a path and a root anchor."""
-    try:
-        path_without_suffix = module_path.with_suffix("")
-    except ValueError:
-        # Empty paths (such as Path.cwd()) might break meta_path hooks (like our own assertion rewriter).
-        return None
-
-    try:
-        relative = path_without_suffix.relative_to(root)
-    except ValueError:  # pragma: no cover
-        return None
-    names = list(relative.parts)
-    if not names:
-        return None
-    if names[-1] == "__init__":
-        names.pop()
-    return ".".join(names)
-
-
-class CouldNotResolvePathError(Exception):
-    """Custom exception raised by resolve_pkg_root_and_module_name."""
-
-
-def scandir(
-    path: str | os.PathLike[str],
-    sort_key: Callable[[os.DirEntry[str]], object] = lambda entry: entry.name,
-) -> list[os.DirEntry[str]]:
-    """Scan a directory recursively, in breadth-first order.
-
-    The returned entries are sorted according to the given key.
-    The default is to sort by name.
-    If the directory does not exist, return an empty list.
-    """
-    entries = []
-    # Attempt to create a scandir iterator for the given path.
-    try:
-        scandir_iter = os.scandir(path)
-    except FileNotFoundError:
-        # If the directory does not exist, return an empty list.
-        return []
-    # Use the scandir iterator in a context manager to ensure it is properly closed.
-    with scandir_iter as s:
-        for entry in s:
-            try:
-                entry.is_file()
-            except OSError as err:
-                if _ignore_error(err):
-                    continue
-                # Reraise non-ignorable errors to avoid hiding issues.
-                raise
-            entries.append(entry)
-    entries.sort(key=sort_key)  # type: ignore[arg-type]
-    return entries
-
-
 def visit(
-    path: str | os.PathLike[str], recurse: Callable[[os.DirEntry[str]], bool]
-) -> Iterator[os.DirEntry[str]]:
+    path: Union[str, "os.PathLike[str]"], recurse: Callable[["os.DirEntry[str]"], bool]
+) -> Iterator["os.DirEntry[str]"]:
     """Walk a directory recursively, in breadth-first order.
-
-    The `recurse` predicate determines whether a directory is recursed.
 
     Entries at each directory level are sorted.
     """
-    entries = scandir(path)
+
+    # Skip entries with symlink loops and other brokenness, so the caller doesn't
+    # have to deal with it.
+    entries = []
+    for entry in os.scandir(path):
+        try:
+            entry.is_file()
+        except OSError as err:
+            if _ignore_error(err):
+                continue
+            raise
+        entries.append(entry)
+
+    entries.sort(key=lambda entry: entry.name)
+
     yield from entries
+
     for entry in entries:
         if entry.is_dir() and recurse(entry):
             yield from visit(entry.path, recurse)
 
 
-def absolutepath(path: str | os.PathLike[str]) -> Path:
+def absolutepath(path: Union[Path, str]) -> Path:
     """Convert a path to an absolute path using os.path.abspath.
 
     Prefer this over Path.resolve() (see #6523).
     Prefer this over Path.absolute() (not public, doesn't normalize).
     """
-    return Path(os.path.abspath(path))
+    return Path(os.path.abspath(str(path)))
 
 
-def commonpath(path1: Path, path2: Path) -> Path | None:
+def commonpath(path1: Path, path2: Path) -> Optional[Path]:
     """Return the common part shared with the other path, or None if there is
     no common part.
 
@@ -1142,27 +717,19 @@ def bestrelpath(directory: Path, dest: Path) -> str:
     )
 
 
-def safe_exists(p: Path) -> bool:
-    """Like Path.exists(), but account for input arguments that might be too long (#11394)."""
-    try:
-        return p.exists()
-    except (ValueError, OSError):
-        # ValueError: stat: path too long for Windows
-        # OSError: [WinError 123] The filename, directory name, or volume label syntax is incorrect
-        return False
-
-
-def samefile_nofollow(p1: Path, p2: Path) -> bool:
-    """Test whether two paths reference the same actual file or directory.
-
-    Unlike Path.samefile(), does not resolve symlinks.
-    """
-    s1, s2 = p1.lstat(), p2.lstat()
-    # On Windows st_ino is the file ID, which file systems are free to not support,
-    # in which case it is 0 for every file -- WinFsp mounts such as sshfs-win are one
-    # example. os.path.samestat() would then consider any two files on the volume to
-    # be the same (python/cpython#78116), so treat a zero file ID as "unknown" and
-    # leave the caller with plain path comparison (#14864).
-    if s1.st_ino == 0 or s2.st_ino == 0:
-        return False
-    return os.path.samestat(s1, s2)
+# Originates from py. path.local.copy(), with siginficant trims and adjustments.
+# TODO(py38): Replace with shutil.copytree(..., symlinks=True, dirs_exist_ok=True)
+def copytree(source: Path, target: Path) -> None:
+    """Recursively copy a source directory to target."""
+    assert source.is_dir()
+    for entry in visit(source, recurse=lambda entry: not entry.is_symlink()):
+        x = Path(entry)
+        relpath = x.relative_to(source)
+        newx = target / relpath
+        newx.parent.mkdir(exist_ok=True)
+        if x.is_symlink():
+            newx.symlink_to(os.readlink(x))
+        elif x.is_file():
+            shutil.copyfile(x, newx)
+        elif x.is_dir():
+            newx.mkdir(exist_ok=True)

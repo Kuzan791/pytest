@@ -107,12 +107,12 @@ Here is a non-exhaustive list of issues fixed by the new implementation:
 
 * Marker transfer incompatible with inheritance (:issue:`535`).
 
-More details can be found in the :pr:`original PR <3317>`.
+More details can be found in the :pull:`original PR <3317>`.
 
 .. note::
 
     in a future major release of pytest we will introduce class based markers,
-    at which point markers will no longer be limited to instances of :py:class:`~pytest.Mark`.
+    at which point markers will no longer be limited to instances of :py:class:`~_pytest.mark.Mark`.
 
 
 cache plugin integrated into the core
@@ -227,7 +227,8 @@ to use strings:
 
 
     @pytest.mark.skipif("sys.version_info >= (3,3)")
-    def test_function(): ...
+    def test_function():
+        ...
 
 During test function setup the skipif condition is evaluated by calling
 ``eval('sys.version_info >= (3,0)', namespace)``.  The namespace contains
@@ -261,26 +262,23 @@ configuration value which you might have added:
 .. code-block:: python
 
     @pytest.mark.skipif("not config.getvalue('db')")
-    def test_function(): ...
+    def test_function():
+        ...
 
-The equivalent with "boolean conditions" using ``request.config`` is:
+The equivalent with "boolean conditions" is:
 
 .. code-block:: python
 
-    @pytest.fixture(autouse=True)
-    def skip_if_no_db(request):
-        if not request.config.getoption("--db", default=False):
-            pytest.skip("--db was not specified")
-
-
+    @pytest.mark.skipif(not pytest.config.getvalue("db"), reason="--db was not specified")
     def test_function():
         pass
 
 .. note::
 
-    ``pytest.config`` was removed in pytest 5.0. Use ``request.config``
-    (via the ``request`` fixture) or the ``pytestconfig`` fixture instead.
-    See :ref:`pytest.config global deprecated` for details.
+    You cannot use ``pytest.config.getvalue()`` in code
+    imported before pytest's argument parsing takes place.  For example,
+    ``conftest.py`` files are imported before command line parsing and thus
+    ``config.getvalue()`` will not execute correctly.
 
 ``pytest.set_trace()``
 ----------------------
@@ -308,7 +306,7 @@ For more details see :ref:`breakpoints`.
 
 
 
-Access of ``Module``, ``Function``, ``Class``, ``Instance``, ``File`` and ``Item`` through ``Node`` instances has long
+Access of ``Module``, ``Function``, ``Class``, ``Instance``, ``File`` and ``Item`` through ``Node`` instances have long
 been documented as deprecated, but started to emit warnings from pytest ``3.9`` and onward.
 
 Users should just ``import pytest`` and access those objects using the ``pytest`` module.

@@ -1,15 +1,13 @@
-# mypy: allow-untyped-defs
-from __future__ import annotations
-
 import os
 import sys
 import warnings
+from typing import List
+from typing import Optional
+from typing import Tuple
 
-from _pytest.config import ExitCode
+import pytest
 from _pytest.fixtures import FixtureRequest
 from _pytest.pytester import Pytester
-import pytest
-
 
 WARNINGS_SUMMARY_HEADER = "warnings summary"
 
@@ -18,13 +16,16 @@ WARNINGS_SUMMARY_HEADER = "warnings summary"
 def pyfile_with_warnings(pytester: Pytester, request: FixtureRequest) -> str:
     """Create a test file which calls a function in a module which generates warnings."""
     pytester.syspathinsert()
-    module_name = request.function.__name__[len("test_") :] + "_module"
+    test_name = request.function.__name__
+    module_name = test_name.lstrip("test_") + "_module"
     test_file = pytester.makepyfile(
-        f"""
+        """
         import {module_name}
         def test_func():
             assert {module_name}.foo() == 1
-        """,
+        """.format(
+            module_name=module_name
+        ),
         **{
             module_name: """
             import warnings
@@ -44,7 +45,7 @@ def test_normal_flow(pytester: Pytester, pyfile_with_warnings) -> None:
     result = pytester.runpytest(pyfile_with_warnings)
     result.stdout.fnmatch_lines(
         [
-            f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+            "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
             "test_normal_flow.py::test_func",
             "*normal_flow_module.py:3: UserWarning: user warning",
             '*  warnings.warn(UserWarning("user warning"))',
@@ -75,7 +76,7 @@ def test_setup_teardown_warnings(pytester: Pytester) -> None:
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(
         [
-            f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+            "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
             "*test_setup_teardown_warnings.py:6: UserWarning: warning during setup",
             '*warnings.warn(UserWarning("warning during setup"))',
             "*test_setup_teardown_warnings.py:8: UserWarning: warning during teardown",
@@ -143,14 +144,13 @@ def test_unicode(pytester: Pytester) -> None:
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(
         [
-            f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+            "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
             "*test_unicode.py:7: UserWarning: \u6d4b\u8bd5*",
             "* 1 passed, 1 warning*",
         ]
     )
 
 
-@pytest.mark.skip("see issue #13485")
 def test_works_with_filterwarnings(pytester: Pytester) -> None:
     """Ensure our warnings capture does not mess with pre-installed filters (#2430)."""
     pytester.makepyfile(
@@ -281,7 +281,10 @@ def test_warning_recorded_hook(pytester: Pytester) -> None:
         ("call warning", "runtest", "test_warning_recorded_hook.py::test_func"),
         ("teardown warning", "runtest", "test_warning_recorded_hook.py::test_func"),
     ]
-    for collected_result, expected_result in zip(collected, expected, strict=True):
+    for index in range(len(expected)):
+        collected_result = collected[index]
+        expected_result = expected[index]
+
         assert collected_result[0] == expected_result[0], str(collected)
         assert collected_result[1] == expected_result[1], str(collected)
         assert collected_result[2] == expected_result[2], str(collected)
@@ -313,7 +316,7 @@ def test_collection_warnings(pytester: Pytester) -> None:
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(
         [
-            f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+            "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
             "  *collection_warnings.py:3: UserWarning: collection warning",
             '    warnings.warn(UserWarning("collection warning"))',
             "* 1 passed, 1 warning*",
@@ -372,7 +375,7 @@ def test_hide_pytest_internal_warnings(
     else:
         result.stdout.fnmatch_lines(
             [
-                f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+                "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
                 "*test_hide_pytest_internal_warnings.py:4: PytestWarning: some internal warning",
                 "* 1 passed, 1 warning *",
             ]
@@ -383,7 +386,7 @@ def test_hide_pytest_internal_warnings(
 def test_option_precedence_cmdline_over_ini(
     pytester: Pytester, ignore_on_cmdline
 ) -> None:
-    """Filters defined in the command-line should take precedence over filters in config files (#3946)."""
+    """Filters defined in the command-line should take precedence over filters in ini files (#3946)."""
     pytester.makeini(
         """
         [pytest]
@@ -425,125 +428,6 @@ def test_option_precedence_mark(pytester: Pytester) -> None:
     result.stdout.fnmatch_lines(["* 1 failed in*"])
 
 
-def test_filterwarnings_subclass_mark_beats_base_class(pytester: Pytester) -> None:
-    """Closest-first marker lookup must not hand precedence to the base class.
-
-    The filter applied last wins, so ``filterwarnings`` keeps applying the MRO
-    base-first, as it did before #14329.
-    """
-    pytester.makepyfile(
-        """
-        import pytest, warnings
-
-        @pytest.mark.filterwarnings("error")
-        class TestBase:
-            pass
-
-        @pytest.mark.filterwarnings("ignore")
-        class TestChild(TestBase):
-            def test_it(self):
-                warnings.warn(UserWarning("boom"))
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=1)
-
-
-def test_filterwarnings_closest_mark_wins(pytester: Pytester) -> None:
-    """A ``filterwarnings`` mark on a closer node beats one on a farther node:
-    parametrization over function over class over module (#10406).
-
-    The filter applied last wins, so marks used to be applied the wrong way
-    round, and the farthest mark won -- except where a Function stored its
-    parametrization marks after its decorator marks and the two inversions
-    cancelled out.
-    """
-    pytester.makepyfile(
-        """
-        import pytest, warnings
-
-        pytestmark = pytest.mark.filterwarnings("error")
-
-        def warn():
-            warnings.warn(UserWarning("boom"))
-
-        @pytest.mark.filterwarnings("ignore")
-        def test_function_beats_module():
-            warn()
-
-        @pytest.mark.filterwarnings("error")
-        class TestClassError:
-            @pytest.mark.filterwarnings("ignore")
-            def test_method_beats_class(self):
-                warn()
-
-            @pytest.mark.parametrize(
-                "_", [pytest.param(None, marks=pytest.mark.filterwarnings("ignore"))]
-            )
-            def test_param_beats_class(self, _):
-                warn()
-
-        @pytest.mark.filterwarnings("error")
-        @pytest.mark.parametrize(
-            "_", [pytest.param(None, marks=pytest.mark.filterwarnings("ignore"))]
-        )
-        def test_param_beats_function_decorated_above(_):
-            warn()
-
-        @pytest.mark.parametrize(
-            "_", [pytest.param(None, marks=pytest.mark.filterwarnings("ignore"))]
-        )
-        @pytest.mark.filterwarnings("error")
-        def test_param_beats_function_decorated_below(_):
-            warn()
-
-        @pytest.mark.filterwarnings("ignore")
-        class TestBase:
-            pass
-
-        @pytest.mark.filterwarnings("error")
-        class TestChild(TestBase):
-            def test_subclass_beats_base(self):
-                with pytest.raises(UserWarning):
-                    warn()
-
-        @pytest.mark.filterwarnings("ignore:boom")
-        @pytest.mark.filterwarnings("error")
-        def test_same_node_upper_decorator_still_wins():
-            warn()
-        """
-    )
-    result = pytester.runpytest()
-    result.assert_outcomes(passed=7)
-
-
-def test_accept_unknown_category(pytester: Pytester) -> None:
-    """Category types that can't be imported don't cause failure (#13732)."""
-    pytester.makeini(
-        """
-        [pytest]
-        filterwarnings =
-            always:Failed to import filter module.*:pytest.PytestConfigWarning
-            ignore::foobar.Foobar
-    """
-    )
-    pytester.makepyfile(
-        """
-        def test():
-            pass
-    """
-    )
-    result = pytester.runpytest_subprocess("-W", "ignore::bizbaz.Bizbaz")
-    result.stdout.fnmatch_lines(
-        [
-            f"*== {WARNINGS_SUMMARY_HEADER} ==*",
-            "*PytestConfigWarning: Failed to import filter module 'foobar': ignore::foobar.Foobar",
-            "*PytestConfigWarning: Failed to import filter module 'bizbaz': ignore::bizbaz.Bizbaz",
-            "* 1 passed, * warning*",
-        ]
-    )
-
-
 class TestDeprecationWarningsByDefault:
     """
     Note: all pytest runs are executed in a subprocess so we don't inherit warning filters
@@ -552,7 +436,7 @@ class TestDeprecationWarningsByDefault:
 
     def create_file(self, pytester: Pytester, mark="") -> None:
         pytester.makepyfile(
-            f"""
+            """
             import pytest, warnings
 
             warnings.warn(DeprecationWarning("collection"))
@@ -560,7 +444,9 @@ class TestDeprecationWarningsByDefault:
             {mark}
             def test_foo():
                 warnings.warn(PendingDeprecationWarning("test run"))
-        """
+        """.format(
+                mark=mark
+            )
         )
 
     @pytest.mark.parametrize("customize_filters", [True, False])
@@ -578,7 +464,7 @@ class TestDeprecationWarningsByDefault:
         result = pytester.runpytest_subprocess()
         result.stdout.fnmatch_lines(
             [
-                f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+                "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
                 "*test_shown_by_default.py:3: DeprecationWarning: collection",
                 "*test_shown_by_default.py:7: PendingDeprecationWarning: test run",
                 "* 1 passed, 2 warnings*",
@@ -609,7 +495,7 @@ class TestDeprecationWarningsByDefault:
         result = pytester.runpytest_subprocess()
         result.stdout.fnmatch_lines(
             [
-                f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+                "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
                 "*test_hidden_by_mark.py:3: DeprecationWarning: collection",
                 "* 1 passed, 1 warning*",
             ]
@@ -631,31 +517,8 @@ class TestDeprecationWarningsByDefault:
         result = pytester.runpytest_subprocess()
         assert WARNINGS_SUMMARY_HEADER not in result.stdout.str()
 
-    def test_invalid_regex_in_filterwarning(self, pytester: Pytester) -> None:
-        self.create_file(pytester)
-        pytester.makeini(
-            """
-                [pytest]
-                filterwarnings =
-                    ignore::DeprecationWarning:*
-            """
-        )
-        result = pytester.runpytest_subprocess()
-        assert result.ret == pytest.ExitCode.USAGE_ERROR
-        result.stderr.fnmatch_lines(
-            [
-                "ERROR: while parsing the following warning configuration:",
-                "",
-                "  ignore::DeprecationWarning:[*]",
-                "",
-                "This error occurred:",
-                "",
-                "Invalid regex '[*]': nothing to repeat at position 0",
-            ]
-        )
 
-
-@pytest.mark.skip("not relevant until pytest 10.0")
+@pytest.mark.skip("not relevant until pytest 8.0")
 @pytest.mark.parametrize("change_default", [None, "ini", "cmdline"])
 def test_removed_in_x_warning_as_error(pytester: Pytester, change_default) -> None:
     """This ensures that PytestRemovedInXWarnings raised by pytest are turned into errors.
@@ -667,7 +530,7 @@ def test_removed_in_x_warning_as_error(pytester: Pytester, change_default) -> No
         """
         import warnings, pytest
         def test():
-            warnings.warn(pytest.PytestRemovedIn10Warning("some warning"))
+            warnings.warn(pytest.PytestRemovedIn8Warning("some warning"))
     """
     )
     if change_default == "ini":
@@ -675,12 +538,12 @@ def test_removed_in_x_warning_as_error(pytester: Pytester, change_default) -> No
             """
             [pytest]
             filterwarnings =
-                ignore::pytest.PytestRemovedIn10Warning
+                ignore::pytest.PytestRemovedIn8Warning
         """
         )
 
     args = (
-        ("-Wignore::pytest.PytestRemovedIn10Warning",)
+        ("-Wignore::pytest.PytestRemovedIn8Warning",)
         if change_default == "cmdline"
         else ()
     )
@@ -695,7 +558,7 @@ def test_removed_in_x_warning_as_error(pytester: Pytester, change_default) -> No
 class TestAssertionWarnings:
     @staticmethod
     def assert_result_warns(result, msg) -> None:
-        result.stdout.fnmatch_lines([f"*PytestAssertRewriteWarning: {msg}*"])
+        result.stdout.fnmatch_lines(["*PytestAssertRewriteWarning: %s*" % msg])
 
     def test_tuple_warning(self, pytester: Pytester) -> None:
         pytester.makepyfile(
@@ -725,7 +588,7 @@ def test_group_warnings_by_message(pytester: Pytester) -> None:
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(
         [
-            f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+            "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
             "test_group_warnings_by_message.py::test_foo[[]0[]]",
             "test_group_warnings_by_message.py::test_foo[[]1[]]",
             "test_group_warnings_by_message.py::test_foo[[]2[]]",
@@ -757,14 +620,14 @@ def test_group_warnings_by_message_summary(pytester: Pytester) -> None:
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(
         [
-            f"*== {WARNINGS_SUMMARY_HEADER} ==*",
+            "*== %s ==*" % WARNINGS_SUMMARY_HEADER,
             "test_1.py: 21 warnings",
             "test_2.py: 1 warning",
-            "  */test_1.py:10: UserWarning: foo",
+            "  */test_1.py:7: UserWarning: foo",
             "    warnings.warn(UserWarning(msg))",
             "",
             "test_1.py: 20 warnings",
-            "  */test_1.py:10: UserWarning: bar",
+            "  */test_1.py:7: UserWarning: bar",
             "    warnings.warn(UserWarning(msg))",
             "",
             "-- Docs: *",
@@ -792,118 +655,12 @@ def test_pytest_configure_warning(pytester: Pytester, recwarn) -> None:
     assert str(warning.message) == "from pytest_configure"
 
 
-@pytest.mark.parametrize("tryfirst", [True, False])
-def test_pytest_configure_warning_filter(pytester: Pytester, tryfirst: bool) -> None:
-    """Issue 10128.
-
-    Parametrize over ``tryfirst`` to guard against hooks that run early
-    from avoiding the filterwarnings configuration.
-    """
-    pytester.makeini(
-        """
-        [pytest]
-        filterwarnings =
-            ignore::UserWarning
-        """
-    )
-    pytester.makeconftest(
-        f"""
-        import warnings
-        import pytest
-
-        @pytest.hookimpl(tryfirst={tryfirst})
-        def pytest_configure():
-            warnings.warn("from pytest_configure", UserWarning)
-        """
-    )
-    pytester.makepyfile("def test_it(): pass")
-
-    result = pytester.runpytest_subprocess()
-
-    result.assert_outcomes(passed=1)
-    result.stdout.no_fnmatch_line("*from pytest_configure*")
-    result.stderr.no_fnmatch_line("*from pytest_configure*")
-
-
-class TestPluginImportWarning:
-    """filterwarnings apply to warnings emitted whilst importing plugins.
-
-    Issue #12697.
-    """
-
-    @staticmethod
-    def _make_plugin_with_import_warning(pytester: Pytester) -> None:
-        pytester.makepyfile(
-            warning_plugin="""
-                import warnings
-                warnings.warn("from plugin import", DeprecationWarning)
-            """,
-            test_it="def test_it(): pass",
-        )
-
-    def test_plugin_import_warning(self, pytester: Pytester) -> None:
-        self._make_plugin_with_import_warning(pytester)
-        pytester.plugins = ["warning_plugin"]
-
-        result = pytester.runpytest_subprocess()
-
-        result.assert_outcomes(passed=1, warnings=1)
-        result.stdout.fnmatch_lines("*DeprecationWarning: from plugin import")
-
-    def test_plugin_import_warning_without_warnings_plugin(
-        self,
-        pytester: Pytester,
-    ) -> None:
-        pytester.makeini(
-            """
-            [pytest]
-            filterwarnings =
-                error::DeprecationWarning
-            """
-        )
-        self._make_plugin_with_import_warning(pytester)
-        pytester.plugins = ["warning_plugin"]
-
-        result = pytester.runpytest_subprocess("-p", "no:warnings")
-
-        result.assert_outcomes(passed=1)
-        result.stdout.no_fnmatch_line("*from plugin import*")
-        result.stderr.no_fnmatch_line("*from plugin import*")
-
-    def test_plugin_import_warning_with_warnings_plugin_reenabled(
-        self,
-        pytester: Pytester,
-    ) -> None:
-        self._make_plugin_with_import_warning(pytester)
-        pytester.syspathinsert()
-
-        result = pytester.runpytest(
-            "-p", "warning_plugin", "-p", "no:warnings", "-p", "warnings"
-        )
-
-        result.assert_outcomes(passed=1)
-        result.stdout.fnmatch_lines("*DeprecationWarning: from plugin import")
-
-    def test_plugin_import_warning_from_pytest_plugins(
-        self,
-        pytester: Pytester,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        self._make_plugin_with_import_warning(pytester)
-        monkeypatch.setenv("PYTEST_PLUGINS", "warning_plugin")
-
-        result = pytester.runpytest_subprocess()
-
-        result.assert_outcomes(passed=1, warnings=1)
-        result.stdout.fnmatch_lines("*DeprecationWarning: from plugin import")
-
-
 class TestStackLevel:
     @pytest.fixture
     def capwarn(self, pytester: Pytester):
         class CapturedWarnings:
-            captured: list[
-                tuple[warnings.WarningMessage, tuple[str, int, str] | None]
+            captured: List[
+                Tuple[warnings.WarningMessage, Optional[Tuple[str, int, str]]]
             ] = []
 
             @classmethod
@@ -940,8 +697,10 @@ class TestStackLevel:
         assert func == "<module>"  # the above conftest.py
         assert lineno == 4
 
-    def test_issue4445_initial_conftest(self, pytester: Pytester, capwarn) -> None:
-        """#4445: Make sure the warning points to a reasonable location."""
+    def test_issue4445_preparse(self, pytester: Pytester, capwarn) -> None:
+        """#4445: Make sure the warning points to a reasonable location
+        See origin of _issue_warning_captured at: _pytest.config.__init__.py:910
+        """
         pytester.makeconftest(
             """
             import nothing
@@ -957,7 +716,7 @@ class TestStackLevel:
 
         assert "could not load initial conftests" in str(warning.message)
         assert f"config{os.sep}__init__.py" in file
-        assert func == "parse"
+        assert func == "_preparse"
 
     @pytest.mark.filterwarnings("default")
     def test_conftest_warning_captured(self, pytester: Pytester) -> None:
@@ -1018,27 +777,13 @@ class TestStackLevel:
         )
 
 
-def test_warning_on_testpaths_not_found(pytester: Pytester) -> None:
-    # Check for warning when testpaths set, but not found by glob
-    pytester.makeini(
-        """
-        [pytest]
-        testpaths = absent
-        """
-    )
-    result = pytester.runpytest()
-    result.stdout.fnmatch_lines(
-        ["*ConfigWarning: No files were found in testpaths*", "*1 warning*"]
-    )
-
-
 def test_resource_warning(pytester: Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
     # Some platforms (notably PyPy) don't have tracemalloc.
     # We choose to explicitly not skip this in case tracemalloc is not
     # available, using `importorskip("tracemalloc")` for example,
     # because we want to ensure the same code path does not break in those platforms.
     try:
-        import tracemalloc  # noqa: F401
+        import tracemalloc  # noqa
 
         has_tracemalloc = True
     except ImportError:
@@ -1051,12 +796,12 @@ def test_resource_warning(pytester: Pytester, monkeypatch: pytest.MonkeyPatch) -
     pytester.makepyfile(
         """
         def open_file(p):
-            f = p.open("r", encoding="utf-8")
+            f = p.open("r")
             assert p.read_text() == "hello"
 
         def test_resource_warning(tmp_path):
             p = tmp_path.joinpath("foo.txt")
-            p.write_text("hello", encoding="utf-8")
+            p.write_text("hello")
             open_file(p)
         """
     )
@@ -1084,181 +829,3 @@ def test_resource_warning(pytester: Pytester, monkeypatch: pytest.MonkeyPatch) -
         else []
     )
     result.stdout.fnmatch_lines([*expected_extra, "*1 passed*"])
-
-
-class TestMaxWarnings:
-    """Tests for the --max-warnings feature."""
-
-    PYFILE = """
-        import warnings
-        def test_one():
-            warnings.warn(UserWarning("warning one"))
-        def test_two():
-            warnings.warn(UserWarning("warning two"))
-    """
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_not_set(self, pytester: Pytester) -> None:
-        """Without --max-warnings, warnings don't affect exit code."""
-        pytester.makepyfile(self.PYFILE)
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=2, warnings=2)
-        assert result.ret == ExitCode.OK
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_not_exceeded(self, pytester: Pytester) -> None:
-        """When warning count is below the threshold, exit code is OK."""
-        pytester.makepyfile(self.PYFILE)
-        result = pytester.runpytest("--max-warnings", "10")
-        result.assert_outcomes(passed=2, warnings=2)
-        assert result.ret == ExitCode.OK
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_exceeded(self, pytester: Pytester) -> None:
-        """When warning count exceeds threshold, exit code is MAX_WARNINGS_ERROR."""
-        pytester.makepyfile(self.PYFILE)
-        result = pytester.runpytest("--max-warnings", "1")
-        assert result.ret == ExitCode.MAX_WARNINGS_ERROR
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_equal_to_count(self, pytester: Pytester) -> None:
-        """When warning count equals threshold exactly, exit code is OK."""
-        pytester.makepyfile(self.PYFILE)
-        result = pytester.runpytest("--max-warnings", "2")
-        result.assert_outcomes(passed=2, warnings=2)
-        assert result.ret == ExitCode.OK
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_zero(self, pytester: Pytester) -> None:
-        """--max-warnings 0 means no warnings are allowed."""
-        pytester.makepyfile(self.PYFILE)
-        result = pytester.runpytest("--max-warnings", "0")
-        assert result.ret == ExitCode.MAX_WARNINGS_ERROR
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_exceeded_message(self, pytester: Pytester) -> None:
-        """Verify the output message when max warnings is exceeded."""
-        pytester.makepyfile(self.PYFILE)
-        result = pytester.runpytest("--max-warnings", "1")
-        result.stdout.fnmatch_lines(
-            ["*Tests pass, but maximum allowed warnings exceeded: 2 > 1*"]
-        )
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_ini_option(self, pytester: Pytester) -> None:
-        """max_warnings can be set via INI configuration."""
-        pytester.makeini(
-            """
-            [pytest]
-            max_warnings = 1
-            """
-        )
-        pytester.makepyfile(self.PYFILE)
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.MAX_WARNINGS_ERROR
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    @pytest.mark.parametrize("value", ["1", '"1"'])
-    def test_max_warnings_toml_option(self, pytester: Pytester, value: str) -> None:
-        """max_warnings can be set via TOML configuration.
-
-        Supports both int and str (for backward compat).
-        """
-        pytester.maketoml(
-            f"""
-            [pytest]
-            max_warnings = {value}
-            """
-        )
-        pytester.makepyfile(self.PYFILE)
-        result = pytester.runpytest()
-        assert result.ret == ExitCode.MAX_WARNINGS_ERROR
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_with_test_failure(self, pytester: Pytester) -> None:
-        """When tests fail AND warnings exceed max, TESTS_FAILED takes priority."""
-        pytester.makepyfile(
-            """
-            import warnings
-            def test_fail():
-                warnings.warn(UserWarning("a warning"))
-                assert False
-            """
-        )
-        result = pytester.runpytest("--max-warnings", "0")
-        assert result.ret == ExitCode.TESTS_FAILED
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_with_filterwarnings_ignore(self, pytester: Pytester) -> None:
-        """Filtered (ignored) warnings don't count toward max_warnings."""
-        pytester.makepyfile(
-            """
-            import warnings
-            def test_one():
-                warnings.warn(UserWarning("counted"))
-                warnings.warn(RuntimeWarning("ignored"))
-            """
-        )
-        result = pytester.runpytest(
-            "--max-warnings",
-            "1",
-            "-W",
-            "ignore::RuntimeWarning",
-        )
-        result.assert_outcomes(passed=1, warnings=1)
-        assert result.ret == ExitCode.OK
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_with_filterwarnings_error(self, pytester: Pytester) -> None:
-        """Warnings turned into errors via filterwarnings don't count as warnings."""
-        pytester.makepyfile(
-            """
-            import warnings
-            def test_one():
-                warnings.warn(UserWarning("still a warning"))
-            def test_two():
-                warnings.warn(RuntimeWarning("becomes an error"))
-            """
-        )
-        result = pytester.runpytest(
-            "--max-warnings",
-            "0",
-            "-W",
-            "error::RuntimeWarning",
-        )
-        # The RuntimeWarning becomes a test error, so TESTS_FAILED takes priority.
-        assert result.ret == ExitCode.TESTS_FAILED
-
-    @pytest.mark.filterwarnings("default::UserWarning")
-    def test_max_warnings_with_filterwarnings_ini_ignore(
-        self, pytester: Pytester
-    ) -> None:
-        """Warnings ignored via ini filterwarnings don't count toward max_warnings."""
-        pytester.makeini(
-            """
-            [pytest]
-            filterwarnings =
-                ignore::RuntimeWarning
-            max_warnings = 1
-            """
-        )
-        pytester.makepyfile(
-            """
-            import warnings
-            def test_one():
-                warnings.warn(UserWarning("counted"))
-                warnings.warn(RuntimeWarning("ignored by ini"))
-            """
-        )
-        result = pytester.runpytest()
-        result.assert_outcomes(passed=1, warnings=1)
-        assert result.ret == ExitCode.OK
-
-
-def test_pythonwarnings_not_duplicated(pytester: Pytester) -> None:
-    """Regression test for #13484: -W values should not be duplicated in
-    known_args_namespace due to the arg parser being called multiple times."""
-    config = pytester.parseconfig("-W", "error")
-    warnings_list = config.known_args_namespace.pythonwarnings
-    assert warnings_list is not None
-    assert warnings_list == ["error"]

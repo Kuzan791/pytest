@@ -12,15 +12,8 @@ Examples for modifying traceback printing:
 
 .. code-block:: bash
 
-    pytest --showlocals     # show local variables in tracebacks
-    pytest -l               # show local variables (shortcut)
-    pytest --no-showlocals  # hide local variables (if addopts enables them)
-
-    pytest --capture=fd  # default, capture at the file descriptor level
-    pytest --capture=sys # capture at the sys level
-    pytest --capture=no  # don't capture
-    pytest -s            # don't capture (shortcut)
-    pytest --capture=tee-sys # capture to logs but also output to sys level streams
+    pytest --showlocals # show local variables in tracebacks
+    pytest -l           # show local variables (shortcut)
 
     pytest --tb=auto    # (default) 'long' tracebacks for the first and last
                          # entry, but 'short' style for the other entries
@@ -30,8 +23,8 @@ Examples for modifying traceback printing:
     pytest --tb=native  # Python standard library formatting
     pytest --tb=no      # no traceback at all
 
-The :option:`--full-trace` causes very long traces to be printed on error (longer
-than :option:`--tb=long`). It also ensures that a stack trace is printed on
+The ``--full-trace`` causes very long traces to be printed on error (longer
+than ``--tb=long``). It also ensures that a stack trace is printed on
 **KeyboardInterrupt** (Ctrl+C).
 This is very useful if the tests are taking too long and you interrupt them
 with Ctrl+C to find out where the tests are *hanging*. By default no output
@@ -42,18 +35,8 @@ option you make sure a trace is shown.
 Verbosity
 --------------------------------------------------
 
-Examples for modifying printing verbosity:
-
-.. code-block:: bash
-
-    pytest --quiet          # quiet - less verbose - mode
-    pytest -q               # quiet - less verbose - mode (shortcut)
-    pytest -v               # increase verbosity, display individual test names
-    pytest -vv              # more verbose, display more details from the test output
-    pytest -vvv             # not a standard , but may be used for even more detail in certain setups
-
-The :option:`-v` flag controls the verbosity of pytest output in various aspects: test session progress, assertion
-details when tests fail, fixtures details with :option:`--fixtures`, etc.
+The ``-v`` flag controls the verbosity of pytest output in various aspects: test session progress, assertion
+details when tests fail, fixtures details with ``--fixtures``, etc.
 
 .. regendoc:wipe
 
@@ -100,7 +83,6 @@ Executing pytest normally gives us this output (we are skipping the header to fo
             fruits2 = ["banana", "apple", "orange", "melon", "kiwi"]
     >       assert fruits1 == fruits2
     E       AssertionError: assert ['banana', 'a...elon', 'kiwi'] == ['banana', 'a...elon', 'kiwi']
-    E
     E         At index 2 diff: 'grapes' != 'orange'
     E         Use -v to get more diff
 
@@ -112,7 +94,6 @@ Executing pytest normally gives us this output (we are skipping the header to fo
             number_to_text2 = {str(x * 10): x * 10 for x in range(5)}
     >       assert number_to_text1 == number_to_text2
     E       AssertionError: assert {'0': 0, '1':..., '3': 3, ...} == {'0': 0, '10'...'30': 30, ...}
-    E
     E         Omitting 1 identical items, use -vv to show
     E         Left contains 4 more items:
     E         {'1': 1, '2': 2, '3': 3, '4': 4}
@@ -164,15 +145,12 @@ Now we can increase pytest's verbosity:
             fruits2 = ["banana", "apple", "orange", "melon", "kiwi"]
     >       assert fruits1 == fruits2
     E       AssertionError: assert ['banana', 'a...elon', 'kiwi'] == ['banana', 'a...elon', 'kiwi']
-    E
     E         At index 2 diff: 'grapes' != 'orange'
-    E
-    E         Full diff: (-: missing in left side, +: extra in left side)
-    E           [
-    E               'banana',
-    E               'apple',...
-    E
-    E         ...Full output truncated, use '-vv' to show
+    E         Full diff:
+    E         - ['banana', 'apple', 'orange', 'melon', 'kiwi']
+    E         ?                      ^  ^^
+    E         + ['banana', 'apple', 'grapes', 'melon', 'kiwi']
+    E         ?                      ^  ^ +
 
     test_verbosity_example.py:8: AssertionError
     ____________________________ test_numbers_fail _____________________________
@@ -182,15 +160,15 @@ Now we can increase pytest's verbosity:
             number_to_text2 = {str(x * 10): x * 10 for x in range(5)}
     >       assert number_to_text1 == number_to_text2
     E       AssertionError: assert {'0': 0, '1':..., '3': 3, ...} == {'0': 0, '10'...'30': 30, ...}
-    E
     E         Omitting 1 identical items, use -vv to show
     E         Left contains 4 more items:
     E         {'1': 1, '2': 2, '3': 3, '4': 4}
     E         Right contains 4 more items:
     E         {'10': 10, '20': 20, '30': 30, '40': 40}
-    E         ...
+    E         Full diff:
+    E         - {'0': 0, '10': 10, '20': 20, '30': 30, '40': 40}...
     E
-    E         ...Full output truncated, use '-vv' to show
+    E         ...Full output truncated (3 lines hidden), use '-vv' to show
 
     test_verbosity_example.py:14: AssertionError
     ___________________________ test_long_text_fail ____________________________
@@ -236,20 +214,12 @@ Now if we increase verbosity even more:
             fruits2 = ["banana", "apple", "orange", "melon", "kiwi"]
     >       assert fruits1 == fruits2
     E       AssertionError: assert ['banana', 'apple', 'grapes', 'melon', 'kiwi'] == ['banana', 'apple', 'orange', 'melon', 'kiwi']
-    E
     E         At index 2 diff: 'grapes' != 'orange'
-    E
-    E         Full diff: (-: missing in left side, +: extra in left side)
-    E           [
-    E               'banana',
-    E               'apple',
-    E         -     'orange',
-    E         ?      ^  ^^
-    E         +     'grapes',
-    E         ?      ^  ^ +
-    E               'melon',
-    E               'kiwi',
-    E           ]
+    E         Full diff:
+    E         - ['banana', 'apple', 'orange', 'melon', 'kiwi']
+    E         ?                      ^  ^^
+    E         + ['banana', 'apple', 'grapes', 'melon', 'kiwi']
+    E         ?                      ^  ^ +
 
     test_verbosity_example.py:8: AssertionError
     ____________________________ test_numbers_fail _____________________________
@@ -259,30 +229,16 @@ Now if we increase verbosity even more:
             number_to_text2 = {str(x * 10): x * 10 for x in range(5)}
     >       assert number_to_text1 == number_to_text2
     E       AssertionError: assert {'0': 0, '1': 1, '2': 2, '3': 3, '4': 4} == {'0': 0, '10': 10, '20': 20, '30': 30, '40': 40}
-    E
     E         Common items:
     E         {'0': 0}
     E         Left contains 4 more items:
     E         {'1': 1, '2': 2, '3': 3, '4': 4}
     E         Right contains 4 more items:
     E         {'10': 10, '20': 20, '30': 30, '40': 40}
-    E
-    E         Full diff: (-: missing in left side, +: extra in left side)
-    E           {
-    E               '0': 0,
-    E         -     '10': 10,
-    E         ?       -    -
-    E         +     '1': 1,
-    E         -     '20': 20,
-    E         ?       -    -
-    E         +     '2': 2,
-    E         -     '30': 30,
-    E         ?       -    -
-    E         +     '3': 3,
-    E         -     '40': 40,
-    E         ?       -    -
-    E         +     '4': 4,
-    E           }
+    E         Full diff:
+    E         - {'0': 0, '10': 10, '20': 20, '30': 30, '40': 40}
+    E         ?            -    -    -    -    -    -    -    -
+    E         + {'0': 0, '1': 1, '2': 2, '3': 3, '4': 4}
 
     test_verbosity_example.py:14: AssertionError
     ___________________________ test_long_text_fail ____________________________
@@ -294,47 +250,9 @@ Now if we increase verbosity even more:
 
     test_verbosity_example.py:19: AssertionError
     ========================= short test summary info ==========================
-    FAILED test_verbosity_example.py::test_words_fail - AssertionError: assert ['banana', 'apple', 'grapes', 'melon', 'kiwi'] == ['banana', 'apple', 'orange', 'melon', 'kiwi']
-
-      At index 2 diff: 'grapes' != 'orange'
-
-      Full diff: (-: missing in left side, +: extra in left side)
-        [
-            'banana',
-            'apple',
-      -     'orange',
-      ?      ^  ^^
-      +     'grapes',
-      ?      ^  ^ +
-            'melon',
-            'kiwi',
-        ]
-    FAILED test_verbosity_example.py::test_numbers_fail - AssertionError: assert {'0': 0, '1': 1, '2': 2, '3': 3, '4': 4} == {'0': 0, '10': 10, '20': 20, '30': 30, '40': 40}
-
-      Common items:
-      {'0': 0}
-      Left contains 4 more items:
-      {'1': 1, '2': 2, '3': 3, '4': 4}
-      Right contains 4 more items:
-      {'10': 10, '20': 20, '30': 30, '40': 40}
-
-      Full diff: (-: missing in left side, +: extra in left side)
-        {
-            '0': 0,
-      -     '10': 10,
-      ?       -    -
-      +     '1': 1,
-      -     '20': 20,
-      ?       -    -
-      +     '2': 2,
-      -     '30': 30,
-      ?       -    -
-      +     '3': 3,
-      -     '40': 40,
-      ?       -    -
-      +     '4': 4,
-        }
-    FAILED test_verbosity_example.py::test_long_text_fail - AssertionError: assert 'hello world' in 'Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet Lorem ipsum dolor sit amet '
+    FAILED test_verbosity_example.py::test_words_fail - AssertionError: asser...
+    FAILED test_verbosity_example.py::test_numbers_fail - AssertionError: ass...
+    FAILED test_verbosity_example.py::test_long_text_fail - AssertionError: a...
     ======================= 3 failed, 1 passed in 0.12s ========================
 
 Notice now that:
@@ -351,35 +269,12 @@ situations, for example you are shown even fixtures that start with ``_`` if you
 Using higher verbosity levels (``-vvv``, ``-vvvv``, ...) is supported, but has no effect in pytest itself at the moment,
 however some plugins might make use of higher verbosity.
 
-.. _`pytest.fine_grained_verbosity`:
-
-Fine-grained verbosity
-~~~~~~~~~~~~~~~~~~~~~~
-
-In addition to specifying the application wide verbosity level, it is possible to control specific aspects independently.
-This is done by setting a verbosity level in the configuration file for the specific aspect of the output.
-
-:confval:`verbosity_assertions`: Controls how verbose the assertion output should be when pytest is executed. Running
-``pytest --no-header`` with a value of ``2`` would have the same output as the previous example, but each test inside
-the file is shown by a single character in the output.
-
-:confval:`assertion_text_diff_style`: Controls how pytest renders ``str == str`` failures.
-
-  * ``ndiff`` (the default) outputs the differences using inline diff markers.
-  * ``block`` prints string comparisons as separate ``Left:`` and ``Right:`` blocks, which can be easier to read when whitespace or indentation differences dominate.
-
-  Note that it is possible to set this option (as any other configuration option) directly in the command line using ``-o assertion_text_diff_style=block``.
-
-:confval:`verbosity_test_cases`: Controls how verbose the test execution output should be when pytest is executed.
-Running ``pytest --no-header`` with a value of ``2`` would have the same output as the first verbosity example, but each
-test inside the file gets its own line in the output.
-
 .. _`pytest.detailed_failed_tests_usage`:
 
 Producing a detailed summary report
 --------------------------------------------------
 
-The :option:`-r` flag can be used to display a "short test summary info" at the end of the test session,
+The ``-r`` flag can be used to display a "short test summary info" at the end of the test session,
 making it easy in large test suites to get a clear picture of all failures, skips, xfails, etc.
 
 It defaults to ``fE`` to list failures and errors.
@@ -428,7 +323,7 @@ Example:
 
     $ pytest -ra
     =========================== test session starts ============================
-    platform linux -- Python 3.x.y, pytest-9.x.y, pluggy-1.x.y
+    platform linux -- Python 3.x.y, pytest-7.x.y, pluggy-1.x.y
     rootdir: /home/sweet/project
     collected 6 items
 
@@ -451,16 +346,16 @@ Example:
     E       assert 0
 
     test_example.py:14: AssertionError
-    ================================= XPASSES ==================================
     ========================= short test summary info ==========================
     SKIPPED [1] test_example.py:22: skipping this test
-    XFAIL test_example.py::test_xfail - xfailing this test
-    XPASS test_example.py::test_xpass - always xfail
+    XFAIL test_example.py::test_xfail
+      reason: xfailing this test
+    XPASS test_example.py::test_xpass always xfail
     ERROR test_example.py::test_error - assert 0
     FAILED test_example.py::test_fail - assert 0
     == 1 failed, 1 passed, 1 skipped, 1 xfailed, 1 xpassed, 1 error in 0.12s ===
 
-The :option:`-r` options accepts a number of characters after it, with ``a`` used
+The ``-r`` options accepts a number of characters after it, with ``a`` used
 above meaning "all except passes".
 
 Here is the full list of available characters that can be used:
@@ -485,7 +380,7 @@ More than one character can be used, so for example to only see failed and skipp
 
     $ pytest -rfs
     =========================== test session starts ============================
-    platform linux -- Python 3.x.y, pytest-9.x.y, pluggy-1.x.y
+    platform linux -- Python 3.x.y, pytest-7.x.y, pluggy-1.x.y
     rootdir: /home/sweet/project
     collected 6 items
 
@@ -520,7 +415,7 @@ captured output:
 
     $ pytest -rpP
     =========================== test session starts ============================
-    platform linux -- Python 3.x.y, pytest-9.x.y, pluggy-1.x.y
+    platform linux -- Python 3.x.y, pytest-7.x.y, pluggy-1.x.y
     rootdir: /home/sweet/project
     collected 6 items
 
@@ -551,42 +446,28 @@ captured output:
     PASSED test_example.py::test_ok
     == 1 failed, 1 passed, 1 skipped, 1 xfailed, 1 xpassed, 1 error in 0.12s ===
 
-.. note::
-
-    By default, parametrized variants of skipped tests are grouped together if
-    they share the same skip reason. You can use :option:`--no-fold-skipped` to print each skipped test separately.
-
-
-.. _truncation-params:
-
-Modifying truncation limits
+Creating resultlog format files
 --------------------------------------------------
 
-.. versionadded: 8.4
+To create plain-text machine-readable result files you can issue:
 
-Default truncation limits are 8 lines or 640 characters, whichever comes first.
-To set custom truncation limits you can use the following configuration file options:
+.. code-block:: bash
 
-.. tab:: toml
+    pytest --resultlog=path
 
-    .. code-block:: toml
+and look at the content at the ``path`` location.  Such files are used e.g.
+by the `PyPy-test`_ web page to show test results over several revisions.
 
-        [pytest]
-        truncation_limit_lines = 10
-        truncation_limit_chars = 90
+.. warning::
 
-.. tab:: ini
+    This option is rarely used and is scheduled for removal in pytest 6.0.
 
-    .. code-block:: ini
+    If you use this option, consider using the new `pytest-reportlog <https://github.com/pytest-dev/pytest-reportlog>`__ plugin instead.
 
-        [pytest]
-        truncation_limit_lines = 10
-        truncation_limit_chars = 90
+    See :ref:`the deprecation docs <resultlog deprecated>` for more information.
 
-That will cause pytest to truncate the assertions to 10 lines or 90 characters, whichever comes first.
 
-Setting both :confval:`truncation_limit_lines` and :confval:`truncation_limit_chars` to ``0`` will disable the truncation.
-However, setting only one of those values will disable one truncation mode, but will leave the other one intact.
+.. _`PyPy-test`: http://buildbot.pypy.org/summary
 
 
 Creating JUnitXML format files
@@ -597,7 +478,7 @@ integration servers, use this invocation:
 
 .. code-block:: bash
 
-    pytest --junit-xml=path
+    pytest --junitxml=path
 
 to create an XML file at ``path``.
 
@@ -605,42 +486,24 @@ to create an XML file at ``path``.
 
 To set the name of the root test suite xml item, you can configure the ``junit_suite_name`` option in your config file:
 
-.. tab:: toml
+.. code-block:: ini
 
-    .. code-block:: toml
-
-        [pytest]
-        junit_suite_name = "my_suite"
-
-.. tab:: ini
-
-    .. code-block:: ini
-
-        [pytest]
-        junit_suite_name = my_suite
+    [pytest]
+    junit_suite_name = my_suite
 
 .. versionadded:: 4.0
 
 JUnit XML specification seems to indicate that ``"time"`` attribute
 should report total test execution times, including setup and teardown
-(`1 <https://github.com/windyroad/JUnit-Schema/blob/master/JUnit.xsd>`_, `2
+(`1 <http://windyroad.com.au/dl/Open%20Source/JUnit.xsd>`_, `2
 <https://www.ibm.com/support/knowledgecenter/en/SSQ2R2_14.1.0/com.ibm.rsar.analysis.codereview.cobol.doc/topics/cac_useresults_junit.html>`_).
 It is the default pytest behavior. To report just call durations
 instead, configure the ``junit_duration_report`` option like this:
 
-.. tab:: toml
+.. code-block:: ini
 
-    .. code-block:: toml
-
-        [pytest]
-        junit_duration_report = "call"
-
-.. tab:: ini
-
-    .. code-block:: ini
-
-        [pytest]
-        junit_duration_report = call
+    [pytest]
+    junit_duration_report = call
 
 .. _record_property example:
 
@@ -778,7 +641,7 @@ record_testsuite_property
 
 .. versionadded:: 4.5
 
-If you want to add a properties node at the test-suite level, which may contain properties
+If you want to add a properties node at the test-suite level, which may contains properties
 that are relevant to all tests, you can use the ``record_testsuite_property`` session-scoped fixture:
 
 The ``record_testsuite_property`` session-scoped fixture can be used to add properties relevant
@@ -829,7 +692,7 @@ Sending test report to an online pastebin service
 
 This will submit test run information to a remote Paste service and
 provide a URL for each failure.  You may select tests as usual or add
-for example :option:`-x` if you only want to send one particular failure.
+for example ``-x`` if you only want to send one particular failure.
 
 **Creating a URL for a whole test session log**:
 
